@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 64" role="img" aria-label="Element Emblems">
+  <!-- Earth -->
+  <g transform="translate(0,0)">
+    <polygon points="32,12 52,50 12,50" fill="#e2865f" />
+  </g>
+  <!-- Fire -->
+  <g transform="translate(64,0)">
+    <path d="M32 10 C42 24 48 34 44 46 C40 54 24 54 20 46 C16 34 24 22 32 10 Z" fill="#ff6a2b" />
+  </g>
+  <!-- Air -->
+  <g transform="translate(128,0)">
+    <circle cx="32" cy="32" r="18" fill="none" stroke="#68daf7" stroke-width="5" />
+    <path d="M22 32 C26 24 38 24 42 32" fill="none" stroke="#68daf7" stroke-width="4" stroke-linecap="round" />
+  </g>
+  <!-- Water -->
+  <g transform="translate(192,0)">
+    <path d="M32 12 C42 28 46 38 42 46 C38 52 26 52 22 46 C18 38 22 28 32 12 Z" fill="#38bdf8" />
+  </g>
+</svg>
+
+================================================================================

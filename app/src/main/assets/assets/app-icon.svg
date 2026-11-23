@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Kinesis Arena Icon">
+  <rect width="128" height="128" rx="28" fill="#14171d" />
+  <circle cx="64" cy="64" r="46" fill="none" stroke="#2c3442" stroke-width="3" />
+  <polygon points="64,22 80,48 48,48" fill="#ff6a2b" />
+  <polygon points="64,106 84,78 44,78" fill="#e2865f" />
+  <polygon points="22,64 48,48 48,80" fill="#68daf7" />
+  <polygon points="106,64 80,48 80,80" fill="#38bdf8" />
+</svg>
+
+================================================================================

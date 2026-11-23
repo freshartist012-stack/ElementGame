@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.rio.elementgame'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.rio.elementgame"
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        release {
+            def storeFileProp = project.findProperty('android.injected.signing.store.file')
+            if (storeFileProp != null && !storeFileProp.toString().trim().isEmpty()) {
+                storeFile file(storeFileProp.toString())
+                storePassword project.findProperty('android.injected.signing.store.password')?.toString()
+                keyAlias project.findProperty('android.injected.signing.key.alias')?.toString()
+                keyPassword project.findProperty('android.injected.signing.key.password')?.toString()
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (project.hasProperty('android.injected.signing.store.file')) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            applicationIdSuffix ".debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+}
+
+================================================================================

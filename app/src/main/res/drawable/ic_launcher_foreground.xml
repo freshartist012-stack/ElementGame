@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Earth Crest (Bottom) -->
+    <path
+        android:fillColor="#E2865F"
+        android:pathData="M54,60l14,16h-28z" />
+    <!-- Fire Crest (Top) -->
+    <path
+        android:fillColor="#FF6A2B"
+        android:pathData="M54,28l11,16h-22z" />
+    <!-- Air Crest (Left) -->
+    <path
+        android:fillColor="#68DAF7"
+        android:pathData="M28,54l16,-11v22z" />
+    <!-- Water Crest (Right) -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M80,54l-16,-11v22z" />
+</vector>
+
+================================================================================

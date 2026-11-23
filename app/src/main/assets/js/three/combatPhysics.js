@@ -1,0 +1,1476 @@
+var __defProp = Object.defineProperty;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+import * as THREE from "../../vendor/three.js";
+function getElementAccentHex(element) {
+  if (element === "fire") return 16347926;
+  if (element === "air") return 8246268;
+  if (element === "water") return 3718648;
+  return 14251782;
+}
+const ATTACK_BASE_ENERGY = {
+  hand1: 12,
+  hand2: 22,
+  leg1: 18,
+  leg2: 24
+};
+const MAX_CHARGE_HOLD_SECONDS = 1.12;
+const MAX_CHARGE_EXTRA_ENERGY = 18;
+function getMaxChargeHoldSeconds(element, type) {
+  return element === "air" && type === "hand2" ? 2.2 : MAX_CHARGE_HOLD_SECONDS;
+}
+function createFighterCombatState() {
+  return {
+    hp: 250,
+    maxHp: 250,
+    energy: 120,
+    maxEnergy: 120,
+    vel: new THREE.Vector3(),
+    reaction: "none",
+    reactionStyle: "jab_head",
+    reactionHitLocalX: 0,
+    reactionHitRelY: 1.35,
+    reactionHitLocalZ: 1,
+    reactionAge: 0,
+    reactionDuration: 0,
+    wasLaunched: false,
+    wasInFlight: false,
+    invulnAge: 0,
+    groundBurnCooldown: 0,
+    hitIds: /* @__PURE__ */ new Set(),
+    grazedIds: /* @__PURE__ */ new Set(),
+    redirectedIds: /* @__PURE__ */ new Set(),
+    ko: false
+  };
+}
+function resetFighterCombatState(s) {
+  s.hp = s.maxHp;
+  s.energy = s.maxEnergy;
+  s.vel.set(0, 0, 0);
+  s.reaction = "none";
+  s.reactionStyle = "jab_head";
+  s.reactionHitLocalX = 0;
+  s.reactionHitRelY = 1.35;
+  s.reactionHitLocalZ = 1;
+  s.reactionAge = 0;
+  s.reactionDuration = 0;
+  s.wasLaunched = false;
+  s.wasInFlight = false;
+  s.invulnAge = 0;
+  s.groundBurnCooldown = 0;
+  s.hitIds.clear();
+  s.grazedIds.clear();
+  s.redirectedIds.clear();
+  s.ko = false;
+}
+const _burstNormal = new THREE.Vector3();
+const _burstForward = new THREE.Vector3(0, 0, 1);
+const _burstUp = new THREE.Vector3(0, 1, 0);
+class CombatVfxSystem {
+  constructor(isSoftwareGl) {
+    __publicField(this, "group", new THREE.Group());
+    __publicField(this, "geometries", []);
+    __publicField(this, "materials", []);
+    __publicField(this, "steamPuffs", []);
+    __publicField(this, "shockRings", []);
+    __publicField(this, "sparks", []);
+    __publicField(this, "limbTrails", []);
+    __publicField(this, "strikeBursts", []);
+    __publicField(this, "playerAura");
+    __publicField(this, "enemyAura");
+    __publicField(this, "enemy2Aura");
+    __publicField(this, "vfxDensity", 1);
+    const steamGeo = new THREE.DodecahedronGeometry(0.28, isSoftwareGl ? 0 : 1);
+    const ringGeo = new THREE.RingGeometry(0.32, 0.5, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    const sparkGeo = new THREE.OctahedronGeometry(0.065, 0);
+    const trailGeo = new THREE.SphereGeometry(0.095, 10, 8);
+    const burstGeo = new THREE.RingGeometry(0.14, 0.44, 24);
+    this.geometries.push(steamGeo, ringGeo, sparkGeo, trailGeo, burstGeo);
+    for (let i = 0; i < 32; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 15134709,
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false
+      });
+      this.materials.push(mat);
+      const mesh = new THREE.Mesh(steamGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.steamPuffs.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        duration: 1,
+        vel: new THREE.Vector3(),
+        baseScale: 1
+      });
+    }
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 16777215,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      this.materials.push(mat);
+      const mesh = new THREE.Mesh(ringGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.shockRings.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        duration: 0.45,
+        maxScale: 2.2
+      });
+    }
+    for (let i = 0; i < 42; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 16765066,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      this.materials.push(mat);
+      const mesh = new THREE.Mesh(sparkGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.sparks.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        duration: 0.42,
+        vel: new THREE.Vector3(),
+        baseScale: 1
+      });
+    }
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 16777215,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      this.materials.push(mat);
+      const mesh = new THREE.Mesh(trailGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.limbTrails.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        duration: 0.16,
+        baseScale: 1
+      });
+    }
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 16777215,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      this.materials.push(mat);
+      const mesh = new THREE.Mesh(burstGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.strikeBursts.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        duration: 0.24,
+        maxScale: 1.5
+      });
+    }
+    this.playerAura = this.createAura(3718648);
+    this.enemyAura = this.createAura(16281969);
+    this.enemy2Aura = this.createAura(16498468);
+  }
+  setDensity(density) {
+    this.vfxDensity = THREE.MathUtils.clamp(density, 0.35, 1);
+  }
+  createAura(teamHex) {
+    const auraGroup = new THREE.Group();
+    const ringGeo = new THREE.TorusGeometry(0.64, 0.035, 8, 32);
+    ringGeo.rotateX(Math.PI / 2);
+    const coreGeo = new THREE.CylinderGeometry(0.46, 0.62, 1.85, 20, 1, true);
+    coreGeo.translate(0, 0.92, 0);
+    const teamGeo = new THREE.RingGeometry(0.48, 0.56, 32);
+    teamGeo.rotateX(-Math.PI / 2);
+    this.geometries.push(ringGeo, coreGeo, teamGeo);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 16777215,
+      transparent: true,
+      opacity: 0.7,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 16777215,
+      transparent: true,
+      opacity: 0.25,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const teamRingMat = new THREE.MeshBasicMaterial({
+      color: teamHex,
+      transparent: true,
+      opacity: 0.36,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this.materials.push(ringMat, coreMat, teamRingMat);
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+    const teamRingMesh = new THREE.Mesh(teamGeo, teamRingMat);
+    teamRingMesh.position.y = 0.015;
+    ringMesh.visible = false;
+    coreMesh.visible = false;
+    auraGroup.add(ringMesh, coreMesh);
+    this.group.add(auraGroup, teamRingMesh);
+    return {
+      group: auraGroup,
+      ringMesh,
+      ringMat,
+      coreMesh,
+      coreMat,
+      teamRingMesh,
+      teamRingMat,
+      phase: 0
+    };
+  }
+  spawnSteamCloud(x, y, z, count = 8, scaleMul = 1) {
+    const scaledCount = Math.max(1, Math.round(count * this.vfxDensity));
+    for (let i = 0; i < scaledCount; i++) {
+      let slot = null;
+      let oldest = this.steamPuffs[0];
+      for (let j = 0; j < this.steamPuffs.length; j++) {
+        const s = this.steamPuffs[j];
+        if (!s.active) {
+          slot = s;
+          break;
+        }
+        if (s.age > oldest.age) oldest = s;
+      }
+      const p = slot ?? oldest;
+      const a = i / scaledCount * Math.PI * 2 + Math.random() * 0.6;
+      const spd = (0.85 + Math.random() * 1.45) * scaleMul;
+      p.active = true;
+      p.age = 0;
+      p.duration = 0.85 + Math.random() * 0.45;
+      p.vel.set(Math.cos(a) * spd, 1.85 + Math.random() * 1.5, Math.sin(a) * spd);
+      p.baseScale = (0.85 + Math.random() * 0.55) * scaleMul;
+      p.mat.color.setHex(i % 2 === 0 ? 15857145 : 13358561);
+      p.mesh.position.set(x + Math.cos(a) * 0.14, Math.max(0.15, y), z + Math.sin(a) * 0.14);
+      p.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      p.mesh.scale.setScalar(p.baseScale * 0.45);
+      p.mesh.visible = true;
+    }
+  }
+  spawnShockRing(x, y, z, colorHex, maxScale = 2.4) {
+    let slot = null;
+    for (let i = 0; i < this.shockRings.length; i++) {
+      if (!this.shockRings[i].active) {
+        slot = this.shockRings[i];
+        break;
+      }
+    }
+    if (!slot) slot = this.shockRings[0];
+    slot.active = true;
+    slot.age = 0;
+    slot.duration = 0.42;
+    slot.maxScale = maxScale;
+    slot.mat.color.setHex(colorHex);
+    slot.mesh.position.set(x, Math.max(0.03, y), z);
+    slot.mesh.scale.setScalar(0.28);
+    slot.mesh.visible = true;
+  }
+  spawnSparks(x, y, z, colorHex, count = 8, speed = 4.2) {
+    const scaledCount = Math.max(1, Math.round(count * this.vfxDensity));
+    for (let i = 0; i < scaledCount; i++) {
+      let slot = null;
+      for (let j = 0; j < this.sparks.length; j++) {
+        if (!this.sparks[j].active) {
+          slot = this.sparks[j];
+          break;
+        }
+      }
+      if (!slot) slot = this.sparks[0];
+      const theta = Math.random() * Math.PI * 2;
+      const vy = 1.4 + Math.random() * 3.4;
+      const spd = speed * (0.55 + Math.random() * 0.65);
+      slot.active = true;
+      slot.age = 0;
+      slot.duration = 0.34 + Math.random() * 0.18;
+      slot.vel.set(Math.cos(theta) * spd, vy, Math.sin(theta) * spd);
+      slot.baseScale = 0.8 + Math.random() * 0.5;
+      slot.mat.color.setHex(colorHex);
+      slot.mesh.position.set(x, Math.max(0.12, y), z);
+      slot.mesh.scale.setScalar(slot.baseScale);
+      slot.mesh.visible = true;
+    }
+  }
+  spawnLimbTrail(x, y, z, colorHex, scale = 0.9) {
+    let slot = null;
+    let oldest = this.limbTrails[0];
+    for (let i = 0; i < this.limbTrails.length; i++) {
+      const t = this.limbTrails[i];
+      if (!t.active) {
+        slot = t;
+        break;
+      }
+      if (t.age > oldest.age) oldest = t;
+    }
+    const p = slot ?? oldest;
+    p.active = true;
+    p.age = 0;
+    p.duration = 0.14;
+    p.baseScale = scale;
+    p.mat.color.setHex(colorHex);
+    p.mat.opacity = 0.44;
+    p.mesh.position.set(x, Math.max(0.06, y), z);
+    p.mesh.scale.setScalar(scale);
+    p.mesh.visible = true;
+  }
+  spawnStrikeBurst(x, y, z, dirX, dirY, dirZ, colorHex, maxScale = 1.6) {
+    let slot = null;
+    let oldest = this.strikeBursts[0];
+    for (let i = 0; i < this.strikeBursts.length; i++) {
+      const b = this.strikeBursts[i];
+      if (!b.active) {
+        slot = b;
+        break;
+      }
+      if (b.age > oldest.age) oldest = b;
+    }
+    const s = slot ?? oldest;
+    s.active = true;
+    s.age = 0;
+    s.duration = 0.24;
+    s.maxScale = maxScale;
+    s.mat.color.setHex(colorHex);
+    s.mat.opacity = 0.92;
+    s.mesh.position.set(x, Math.max(0.1, y), z);
+    _burstNormal.set(dirX, dirY, dirZ);
+    if (_burstNormal.lengthSq() < 1e-5) _burstNormal.copy(_burstUp);
+    else _burstNormal.normalize();
+    s.mesh.quaternion.setFromUnitVectors(_burstForward, _burstNormal);
+    s.mesh.scale.setScalar(0.35);
+    s.mesh.visible = true;
+  }
+  updateAura(slot, visible, x, y, z, element, charging, chargeLevel, dt) {
+    const aura = slot === true || slot === "player" ? this.playerAura : slot === "enemy2" ? this.enemy2Aura : this.enemyAura;
+    aura.teamRingMesh.visible = visible;
+    if (!visible) {
+      aura.ringMesh.visible = false;
+      aura.coreMesh.visible = false;
+      return;
+    }
+    aura.teamRingMesh.position.set(x, 0.015, z);
+    aura.teamRingMat.opacity = charging ? 0.56 : 0.28;
+    if (!charging && chargeLevel < 0.02) {
+      aura.ringMesh.visible = false;
+      aura.coreMesh.visible = false;
+      return;
+    }
+    aura.phase += dt * (4.5 + chargeLevel * 9);
+    const hex = getElementAccentHex(element);
+    aura.ringMat.color.setHex(hex);
+    aura.coreMat.color.setHex(hex);
+    aura.group.position.set(x, y, z);
+    aura.ringMesh.visible = true;
+    aura.coreMesh.visible = true;
+    const pulse = 1 + Math.sin(aura.phase * 1.4) * 0.07;
+    aura.ringMesh.position.y = 0.06 + aura.phase * 0.12 % 0.18;
+    aura.ringMesh.scale.setScalar((0.78 + chargeLevel * 0.55) * pulse);
+    aura.ringMat.opacity = 0.45 + chargeLevel * 0.48;
+    aura.coreMesh.rotation.y = aura.phase;
+    aura.coreMesh.scale.set(
+      (0.75 + chargeLevel * 0.42) * pulse,
+      0.65 + chargeLevel * 0.55,
+      (0.75 + chargeLevel * 0.42) * pulse
+    );
+    aura.coreMat.opacity = 0.14 + chargeLevel * 0.28;
+    if (chargeLevel > 0.25 && Math.random() < dt * (8 + chargeLevel * 18)) {
+      this.spawnSparks(
+        x + (Math.random() - 0.5) * 0.9,
+        y + 0.15,
+        z + (Math.random() - 0.5) * 0.9,
+        hex,
+        1,
+        1.4
+      );
+    }
+  }
+  update(dt) {
+    for (let i = 0; i < this.steamPuffs.length; i++) {
+      const p = this.steamPuffs[i];
+      if (!p.active) continue;
+      p.age += dt;
+      const t = Math.min(1, p.age / p.duration);
+      p.vel.multiplyScalar(Math.max(0.2, 1 - 1.4 * dt));
+      p.vel.y += 1.1 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.y += dt * 1.6;
+      p.mesh.rotation.x += dt * 1.1;
+      const grow = p.baseScale * (0.45 + Math.sin(t * Math.PI * 0.72) * 1.65);
+      p.mesh.scale.setScalar(grow);
+      p.mat.opacity = 0.62 * (1 - Math.pow(t, 1.35));
+      if (t >= 1) {
+        p.active = false;
+        p.mesh.visible = false;
+      }
+    }
+    for (let i = 0; i < this.shockRings.length; i++) {
+      const r = this.shockRings[i];
+      if (!r.active) continue;
+      r.age += dt;
+      const t = Math.min(1, r.age / r.duration);
+      const ease = 1 - Math.pow(1 - t, 2.2);
+      r.mesh.scale.setScalar(0.3 + ease * r.maxScale);
+      r.mat.opacity = 0.78 * (1 - t);
+      if (t >= 1) {
+        r.active = false;
+        r.mesh.visible = false;
+      }
+    }
+    for (let i = 0; i < this.sparks.length; i++) {
+      const sp = this.sparks[i];
+      if (!sp.active) continue;
+      sp.age += dt;
+      const t = Math.min(1, sp.age / sp.duration);
+      sp.vel.y -= 12.5 * dt;
+      sp.mesh.position.addScaledVector(sp.vel, dt);
+      if (sp.mesh.position.y < 0.04) {
+        sp.mesh.position.y = 0.04;
+        sp.vel.y *= -0.35;
+      }
+      sp.mesh.scale.setScalar(sp.baseScale * (1 - t * 0.75));
+      sp.mat.opacity = 0.92 * (1 - t);
+      if (t >= 1) {
+        sp.active = false;
+        sp.mesh.visible = false;
+      }
+    }
+    for (let i = 0; i < this.limbTrails.length; i++) {
+      const lt = this.limbTrails[i];
+      if (!lt.active) continue;
+      lt.age += dt;
+      const t = Math.min(1, lt.age / lt.duration);
+      lt.mesh.scale.setScalar(lt.baseScale * (1 - t * 0.65));
+      lt.mat.opacity = 0.44 * (1 - t);
+      if (t >= 1) {
+        lt.active = false;
+        lt.mesh.visible = false;
+      }
+    }
+    for (let i = 0; i < this.strikeBursts.length; i++) {
+      const sb = this.strikeBursts[i];
+      if (!sb.active) continue;
+      sb.age += dt;
+      const t = Math.min(1, sb.age / sb.duration);
+      const ease = 1 - Math.pow(1 - t, 2.4);
+      sb.mesh.scale.setScalar(0.35 + ease * sb.maxScale);
+      sb.mat.opacity = 0.92 * (1 - t * t);
+      if (t >= 1) {
+        sb.active = false;
+        sb.mesh.visible = false;
+      }
+    }
+  }
+  dispose() {
+    this.geometries.forEach((g) => g.dispose());
+    this.materials.forEach((m) => m.dispose());
+  }
+}
+function stepFighterBodyPhysics(state, pos, airHeightRef, solidWalls, vfx, dt, groundFloorY = 0, allowEarlyRecover = false) {
+  let cameraShake = 0;
+  let midAirRecovered = false;
+  if (state.invulnAge > 0) {
+    state.invulnAge = Math.max(0, state.invulnAge - dt);
+  }
+  if (state.groundBurnCooldown > 0) {
+    state.groundBurnCooldown = Math.max(0, state.groundBurnCooldown - dt);
+  }
+  if (state.reaction !== "none") {
+    state.reactionAge += dt;
+    if (state.reaction === "hitstun" && state.reactionAge >= state.reactionDuration) {
+      state.reaction = "none";
+      state.reactionAge = 0;
+    } else if (state.reaction === "knockdown" && state.reactionAge >= state.reactionDuration) {
+      if (state.ko) {
+        state.reactionAge = state.reactionDuration;
+      } else {
+        state.reaction = "getup";
+        state.reactionAge = 0;
+        state.reactionDuration = 0.78;
+        state.invulnAge = 0.95;
+      }
+    } else if (state.reaction === "getup" && state.reactionAge >= state.reactionDuration) {
+      state.reaction = "none";
+      state.reactionAge = 0;
+    }
+  }
+  pos.x += state.vel.x * dt;
+  pos.z += state.vel.z * dt;
+  const horizDrag = airHeightRef.airY - groundFloorY > 0.08 ? 2.85 : state.reaction === "knockdown" ? 15.5 : 11.2;
+  state.vel.x = THREE.MathUtils.damp(state.vel.x, 0, horizDrag, dt);
+  state.vel.z = THREE.MathUtils.damp(state.vel.z, 0, horizDrag, dt);
+  if (state.wasLaunched || state.reaction === "launched") {
+    const launchGravity = state.vel.y > 0 ? 13.6 : 10.6;
+    state.vel.y -= launchGravity * dt;
+    if (state.vel.y < -3.6) {
+      state.vel.y = THREE.MathUtils.damp(state.vel.y, -9.2, 1.5, dt);
+    }
+    state.vel.y = Math.max(-9.4, state.vel.y);
+    airHeightRef.airY += state.vel.y * dt;
+    const heightAboveFloor = airHeightRef.airY - groundFloorY;
+    const minWakeDelay = state.wasInFlight ? 0.5 : 0.66;
+    const earlyManual = allowEarlyRecover && state.reactionAge >= 0.34;
+    const autoMidAirWake = state.reactionAge >= minWakeDelay && (heightAboveFloor >= 4.6 || state.vel.y <= 1.2);
+    if (!state.ko && state.reaction === "launched" && heightAboveFloor >= 2.05 && (earlyManual || autoMidAirWake)) {
+      state.reaction = "none";
+      state.wasLaunched = false;
+      state.reactionAge = 0;
+      state.vel.y = Math.max(state.vel.y * 0.15, 1.35);
+      state.vel.x *= 0.32;
+      state.vel.z *= 0.32;
+      state.invulnAge = Math.max(state.invulnAge, 0.58);
+      midAirRecovered = true;
+      vfx.spawnShockRing(pos.x, airHeightRef.airY + 0.55, pos.z, 12248829, 1.85);
+      vfx.spawnSparks(pos.x, airHeightRef.airY + 0.72, pos.z, 14742270, 8, 3.6);
+    } else if (airHeightRef.airY <= groundFloorY) {
+      airHeightRef.airY = groundFloorY;
+      const impactSpeed = Math.abs(state.vel.y);
+      state.wasLaunched = false;
+      state.vel.y = 0;
+      state.vel.x *= 0.28;
+      state.vel.z *= 0.28;
+      state.reaction = "knockdown";
+      state.reactionAge = 0;
+      state.reactionDuration = state.ko ? 99 : 0.95;
+      state.invulnAge = 1.05;
+      vfx.spawnShockRing(pos.x, groundFloorY + 0.04, pos.z, 13358561, Math.min(3.2, 1.3 + impactSpeed * 0.14));
+      vfx.spawnSparks(pos.x, groundFloorY + 0.18, pos.z, 14077890, 6, 3.2);
+      cameraShake = Math.min(0.28, 0.09 + impactSpeed * 0.015);
+    }
+  } else if (airHeightRef.airY <= groundFloorY) {
+    state.vel.y = 0;
+  }
+  const rSq = pos.x * pos.x + pos.z * pos.z;
+  const maxR = 30;
+  if (rSq > maxR * maxR) {
+    const r = Math.sqrt(rSq);
+    pos.x = pos.x / r * maxR;
+    pos.z = pos.z / r * maxR;
+    state.vel.x *= -0.3;
+    state.vel.z *= -0.3;
+  }
+  const charRadius = 0.44;
+  for (let i = 0; i < solidWalls.length; i++) {
+    const w = solidWalls[i];
+    if (w.kind !== "solid") continue;
+    if (w.isSlopeWalkable) {
+      if (airHeightRef.airY >= w.pos.y + w.height - 1.35 || airHeightRef.airY + 1.65 < w.pos.y) continue;
+      const dx2 = pos.x - w.pos.x;
+      const dz2 = pos.z - w.pos.z;
+      const minCoreDist = w.radius * 0.86 + charRadius;
+      const d22 = dx2 * dx2 + dz2 * dz2;
+      if (d22 < minCoreDist * minCoreDist && d22 > 1e-6) {
+        const d = Math.sqrt(d22);
+        const push = minCoreDist - d;
+        pos.x += dx2 / d * push;
+        pos.z += dz2 / d * push;
+      }
+      continue;
+    }
+    if (airHeightRef.airY >= w.pos.y + w.height - 0.56 || airHeightRef.airY + 1.65 < w.pos.y) continue;
+    const dx = pos.x - w.pos.x;
+    const dz = pos.z - w.pos.z;
+    const minDist = w.radius + charRadius;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minDist * minDist && d2 > 1e-6) {
+      const d = Math.sqrt(d2);
+      const push = minDist - d;
+      const nx = dx / d;
+      const nz = dz / d;
+      pos.x += nx * push;
+      pos.z += nz * push;
+    }
+  }
+  return { cameraShake, midAirRecovered };
+}
+const _pOffenses = [];
+const _eOffenses = [];
+const _pWalls = [];
+const _eWalls = [];
+const _reflectedToP = [];
+const _reflectedToE = [];
+const _tmpRedirectVel = new THREE.Vector3();
+function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attackerState, defenderState, vfx, setClashLabel) {
+  for (let i = 0; i < offenses.length; i++) {
+    const off = offenses[i];
+    for (let j = 0; j < walls.length; j++) {
+      const wall = walls[j];
+      const dx = off.pos.x - wall.pos.x;
+      const dz = off.pos.z - wall.pos.z;
+      const hitDist = off.radius + wall.radius;
+      if (dx * dx + dz * dz > hitDist * hitDist) continue;
+      if (off.pos.y > wall.pos.y + wall.height + 0.5 || off.pos.y < wall.pos.y - 0.55) continue;
+      if (off.isAreaPush || off.isPersistentVortex) {
+        if (wall.kind === "solid") {
+          const hitKey = off.id * 1024 + wall.id % 1024;
+          if (!defenderState.hitIds.has(hitKey)) {
+            defenderState.hitIds.add(hitKey);
+            defenderSys.damageWall(wall.id, off.strength * 0.9);
+            vfx.spawnSparks(
+              wall.pos.x,
+              wall.pos.y + Math.min(1, wall.height * 0.6),
+              wall.pos.z,
+              12753761,
+              6,
+              3
+            );
+          }
+        }
+        continue;
+      }
+      if (wall.kind === "solid") {
+        defenderSys.damageWall(wall.id, off.strength);
+        attackerSys.consumeOffense(off.id);
+        vfx.spawnShockRing(off.pos.x, off.pos.y * 0.5 + 0.25, off.pos.z, 14251782, 1.5);
+        vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 12753761, 8, 3.8);
+        break;
+      }
+      if (wall.kind === "fire_wall") {
+        if (off.element === "water") {
+          attackerSys.consumeOffense(off.id);
+          defenderSys.damageWall(wall.id, off.strength * 0.45);
+          vfx.spawnSteamCloud(off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 10, 1.25);
+          vfx.spawnShockRing(off.pos.x, 0.5, off.pos.z, 15857145, 2.1);
+          setClashLabel("STEAM VAPOR!");
+        } else {
+          attackerSys.consumeOffense(off.id);
+          defenderSys.damageWall(wall.id, off.strength * 0.85);
+          vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 16347926, 8, 4.2);
+        }
+        break;
+      }
+      if (wall.kind === "water_redirect") {
+        if (off.element === "fire") {
+          attackerSys.consumeOffense(off.id);
+          defenderSys.damageWall(wall.id, off.strength * 0.65);
+          vfx.spawnSteamCloud(off.pos.x, Math.max(0.6, off.pos.y), off.pos.z, 10, 1.25);
+          vfx.spawnShockRing(off.pos.x, 0.6, off.pos.z, 8246268, 2);
+          setClashLabel("FIRE EXTINGUISHED!");
+          break;
+        } else if (!attackerState.redirectedIds.has(off.id)) {
+          attackerState.redirectedIds.add(off.id);
+          const len = Math.max(0.01, Math.hypot(dx, dz));
+          const rx = dx / len;
+          const rz = dz / len;
+          const spd = Math.max(12, Math.hypot(off.vel.x, off.vel.z));
+          const tx = -rz;
+          const tz = rx;
+          _tmpRedirectVel.set((rx * 0.65 + tx * 0.75) * spd, 0.8, (rz * 0.65 + tz * 0.75) * spd);
+          attackerSys.redirectOffense(off.id, _tmpRedirectVel);
+          defenderSys.damageWall(wall.id, off.strength * 0.45);
+          vfx.spawnShockRing(off.pos.x, 0.9, off.pos.z, 3718648, 1.8);
+          setClashLabel("WATER REDIRECT!");
+          break;
+        }
+      }
+      if (wall.kind === "air_redirect") {
+        if (!attackerState.redirectedIds.has(off.id)) {
+          attackerState.redirectedIds.add(off.id);
+          const len = Math.max(0.01, Math.hypot(dx, dz));
+          const rx = dx / len;
+          const rz = dz / len;
+          const spd = Math.max(14, Math.hypot(off.vel.x, off.vel.z) * 1.1);
+          const tx = rz;
+          const tz = -rx;
+          _tmpRedirectVel.set((rx * 0.55 + tx * 0.85) * spd, 1.1, (rz * 0.55 + tz * 0.85) * spd);
+          attackerSys.redirectOffense(off.id, _tmpRedirectVel);
+          defenderSys.damageWall(wall.id, off.strength * 0.42);
+          vfx.spawnShockRing(off.pos.x, 0.9, off.pos.z, 14742270, 2);
+          setClashLabel("WIND DEFLECT!");
+          break;
+        }
+      }
+    }
+  }
+}
+function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys, playerWaterSys, playerFireSys, playerAirSys, playerState, enemyPos, enemyAirY, enemyElement, enemySys, enemyWaterSys, enemyFireSys, enemyAirSys, enemyState, vfx, dt = 0.016, playerEarthSys, enemyEarthSys) {
+  _pOffenses.length = 0;
+  _eOffenses.length = 0;
+  _pWalls.length = 0;
+  _eWalls.length = 0;
+  _reflectedToP.length = 0;
+  _reflectedToE.length = 0;
+  playerSys.collectOffenses(_pOffenses);
+  playerSys.collectWalls(_pWalls);
+  if (playerEarthSys && playerEarthSys !== playerSys) {
+    playerEarthSys.collectWalls(_pWalls);
+  }
+  enemySys.collectOffenses(_eOffenses);
+  enemySys.collectWalls(_eWalls);
+  if (enemyEarthSys && enemyEarthSys !== enemySys) {
+    enemyEarthSys.collectWalls(_eWalls);
+  }
+  let hitStop = 0;
+  let cameraShake = 0;
+  let clashLabel = null;
+  let closeCall = null;
+  const setClashLabel = (msg) => {
+    clashLabel = msg;
+  };
+  const consumedP = /* @__PURE__ */ new Set();
+  const consumedE = /* @__PURE__ */ new Set();
+  const applyTornadoVortex = (ownerAirSys, incoming, incomingSys, consumedIncoming, targetPos, targetAirY, targetState) => {
+    const info = ownerAirSys.getActiveTornadoInfo();
+    if (!info || !info.active) return;
+    const { pos: tPos, charge, suctionRadius } = info;
+    const captureRadius = 1.28 + charge * 0.55;
+    const swirlStrength = 0.45 + charge * 0.95;
+    for (let i = 0; i < incoming.length; i++) {
+      const o = incoming[i];
+      if (o.isAreaPush || o.isPersistentVortex || consumedIncoming.has(o.id)) continue;
+      const dx = tPos.x - o.pos.x;
+      const dy = tPos.y - o.pos.y;
+      const dz = tPos.z - o.pos.z;
+      const dist = Math.hypot(dx, dy * 0.55, dz);
+      if (dist > suctionRadius + o.radius) continue;
+      if (dist < captureRadius + o.radius * 0.45) {
+        incomingSys.consumeOffense(o.id);
+        consumedIncoming.add(o.id);
+        ownerAirSys.captureSwirlingObject(getElementAccentHex(o.element), 0.78 + o.radius * 0.58);
+        vfx.spawnShockRing(tPos.x, Math.max(0.25, tPos.y * 0.5), tPos.z, 8246268, 2 + charge * 0.8);
+        vfx.spawnSparks(o.pos.x, Math.max(0.3, o.pos.y), o.pos.z, getElementAccentHex(o.element), 7, 3.6);
+        setClashLabel("VORTEX CAPTURE!");
+      } else {
+        const horizD = Math.max(0.05, Math.hypot(dx, dz));
+        const nx = dx / horizD;
+        const nz = dz / horizD;
+        const tx = -nz;
+        const tz = nx;
+        const orbSpd = (12 + charge * 11) * swirlStrength;
+        _tmpRedirectVel.set(
+          (nx * 0.68 + tx * 0.78) * orbSpd,
+          THREE.MathUtils.clamp(dy * 3.5, -6, 7),
+          (nz * 0.68 + tz * 0.78) * orbSpd
+        );
+        incomingSys.redirectOffense(o.id, _tmpRedirectVel);
+      }
+    }
+    if (!targetState.ko && targetState.reaction !== "knockdown" && targetState.reaction !== "getup") {
+      const fdx = tPos.x - targetPos.x;
+      const fdy = tPos.y - (targetAirY + 0.9);
+      const fdz = tPos.z - targetPos.z;
+      const fDist = Math.hypot(fdx, fdy * 0.5, fdz);
+      if (fDist <= suctionRadius && fDist > 0.15) {
+        const proximity = 1 - fDist / suctionRadius;
+        const nx = fdx / Math.max(0.05, Math.hypot(fdx, fdz));
+        const nz = fdz / Math.max(0.05, Math.hypot(fdx, fdz));
+        const tx = -nz;
+        const tz = nx;
+        const pullAccel = (14 + charge * 18) * (0.45 + proximity * 0.75);
+        const spinAccel = (16 + charge * 20) * (0.45 + proximity * 0.75);
+        targetState.vel.x += (nx * pullAccel + tx * spinAccel) * dt;
+        targetState.vel.z += (nz * pullAccel + tz * spinAccel) * dt;
+        if (proximity > 0.32 && targetAirY < tPos.y + 0.6) {
+          targetState.vel.y = Math.max(targetState.vel.y, 2.2 + charge * 3.2);
+          targetState.wasLaunched = true;
+        }
+      }
+    }
+  };
+  applyTornadoVortex(playerAirSys, _eOffenses, enemySys, consumedE, enemyPos, enemyAirY, enemyState);
+  applyTornadoVortex(enemyAirSys, _pOffenses, playerSys, consumedP, playerPos, playerAirY, playerState);
+  handleWallsVsOffenses(_pOffenses, playerSys, _eWalls, enemySys, playerState, enemyState, vfx, setClashLabel);
+  handleWallsVsOffenses(_eOffenses, enemySys, _pWalls, playerSys, enemyState, playerState, vfx, setClashLabel);
+  for (let i = 0; i < _pOffenses.length; i++) {
+    const po = _pOffenses[i];
+    if (po.isAreaPush || consumedP.has(po.id)) continue;
+    for (let j = 0; j < _eOffenses.length; j++) {
+      const eo = _eOffenses[j];
+      if (eo.isAreaPush || consumedE.has(eo.id)) continue;
+      const dx = po.pos.x - eo.pos.x;
+      const dy = po.pos.y - eo.pos.y;
+      const dz = po.pos.z - eo.pos.z;
+      const hitR = po.radius + eo.radius + 0.15;
+      if (dx * dx + dy * dy + dz * dz > hitR * hitR) continue;
+      const mx = (po.pos.x + eo.pos.x) * 0.5;
+      const my = Math.max(0.3, (po.pos.y + eo.pos.y) * 0.5);
+      const mz = (po.pos.z + eo.pos.z) * 0.5;
+      const fireVsWater = po.element === "fire" && eo.element === "water" || po.element === "water" && eo.element === "fire";
+      if (fireVsWater) {
+        vfx.spawnSteamCloud(mx, my, mz, 12, 1.35);
+        vfx.spawnShockRing(mx, my, mz, 16317180, 2.5);
+        setClashLabel("STEAM CLASH!");
+        cameraShake = Math.max(cameraShake, 0.14);
+        const pFireBonus = po.element === "fire" ? 1.12 : 1;
+        const eFireBonus = eo.element === "fire" ? 1.12 : 1;
+        const pPow = po.strength * pFireBonus;
+        const ePow = eo.strength * eFireBonus;
+        if (pPow > ePow * 1.25) {
+          if (!eo.isPersistentVortex) {
+            enemySys.consumeOffense(eo.id);
+            consumedE.add(eo.id);
+          }
+        } else if (ePow > pPow * 1.25) {
+          if (!po.isPersistentVortex) {
+            playerSys.consumeOffense(po.id);
+            consumedP.add(po.id);
+          }
+        } else {
+          if (!po.isPersistentVortex) {
+            playerSys.consumeOffense(po.id);
+            consumedP.add(po.id);
+          }
+          if (!eo.isPersistentVortex) {
+            enemySys.consumeOffense(eo.id);
+            consumedE.add(eo.id);
+          }
+        }
+        hitStop = Math.max(hitStop, 0.035);
+      } else {
+        vfx.spawnShockRing(mx, my, mz, 16774064, 2.2);
+        vfx.spawnSparks(mx, my, mz, 16765286, 10, 4.8);
+        setClashLabel("ELEMENTAL CLASH!");
+        cameraShake = Math.max(cameraShake, 0.12);
+        if (po.strength > eo.strength * 1.35) {
+          if (!eo.isPersistentVortex) {
+            enemySys.consumeOffense(eo.id);
+            consumedE.add(eo.id);
+          }
+        } else if (eo.strength > po.strength * 1.35) {
+          if (!po.isPersistentVortex) {
+            playerSys.consumeOffense(po.id);
+            consumedP.add(po.id);
+          }
+        } else {
+          if (!po.isPersistentVortex) {
+            playerSys.consumeOffense(po.id);
+            consumedP.add(po.id);
+          }
+          if (!eo.isPersistentVortex) {
+            enemySys.consumeOffense(eo.id);
+            consumedE.add(eo.id);
+          }
+        }
+        hitStop = Math.max(hitStop, 0.03);
+      }
+    }
+  }
+  const checkFireOnWaterAndExtinguish = (offenses) => {
+    for (let i = 0; i < offenses.length; i++) {
+      const o = offenses[i];
+      if (o.element === "fire" && o.pos.y <= 1.15) {
+        const evapP = playerWaterSys.evaporateAt?.(o.pos.x, o.pos.z, o.radius + 0.55) ?? false;
+        const evapE = enemyWaterSys.evaporateAt?.(o.pos.x, o.pos.z, o.radius + 0.55) ?? false;
+        const inLake = playerWaterSys.isInArenaWater?.(o.pos.x, o.pos.z) ?? false;
+        if (evapP || evapE || inLake && Math.random() < 0.25) {
+          vfx.spawnSteamCloud(o.pos.x, 0.25, o.pos.z, 5, 0.9);
+        }
+      } else if (o.element !== "fire" && o.pos.y <= 2.1) {
+        const extRadius = o.radius + 0.9;
+        const dousedP = playerFireSys.extinguishAt?.(o.pos.x, o.pos.z, extRadius) ?? false;
+        const dousedE = enemyFireSys.extinguishAt?.(o.pos.x, o.pos.z, extRadius) ?? false;
+        if (dousedP || dousedE) {
+          if (o.element === "water") {
+            vfx.spawnSteamCloud(o.pos.x, 0.35, o.pos.z, 7, 1.05);
+            setClashLabel("FIRE EXTINGUISHED!");
+          } else {
+            vfx.spawnSparks(o.pos.x, 0.3, o.pos.z, o.element === "air" ? 14742270 : 12753761, 7, 3.6);
+          }
+        }
+      }
+    }
+  };
+  checkFireOnWaterAndExtinguish(_pOffenses);
+  checkFireOnWaterAndExtinguish(_eOffenses);
+  const checkGroundFireBurn = (pos, airY, el, st) => {
+    if (el === "fire" || st.ko || st.reaction !== "none" || st.groundBurnCooldown > 0 || airY > 0.72) return;
+    const f1 = playerFireSys.getNearestActiveGroundFire?.(pos.x, pos.z);
+    const f2 = enemyFireSys.getNearestActiveGroundFire?.(pos.x, pos.z);
+    if (f1 && f1.dist < 0.88 || f2 && f2.dist < 0.88) {
+      st.groundBurnCooldown = 0.88;
+      st.hp = Math.max(0, st.hp - 4);
+      st.ko = st.hp <= 0;
+      vfx.spawnSparks(pos.x, airY + 0.35, pos.z, 16347926, 6, 3.2);
+    }
+  };
+  checkGroundFireBurn(playerPos, playerAirY, playerElement, playerState);
+  checkGroundFireBurn(enemyPos, enemyAirY, enemyElement, enemyState);
+  const applyOffensesToTarget = (offenses, attackerState, attackerSys, targetPos, targetAirY, targetElement, targetState, consumedIds, skipRedirectedCheck = true) => {
+    if (targetState.ko) return;
+    const targetCenterY = targetAirY + 0.95;
+    const bodyRadius = 0.44;
+    if (!closeCall && targetState.reaction !== "knockdown" && targetState.reaction !== "getup") {
+      for (let i = 0; i < offenses.length; i++) {
+        const o = offenses[i];
+        if (consumedIds.has(o.id) || targetState.hitIds.has(o.id) || targetState.grazedIds.has(o.id)) continue;
+        if (o.isPersistentVortex || o.isAreaPush) continue;
+        if (skipRedirectedCheck && attackerState.redirectedIds.has(o.id)) continue;
+        const dx = targetPos.x - o.pos.x;
+        const dy = targetCenterY - o.pos.y;
+        const dz = targetPos.z - o.pos.z;
+        const hitDist = o.radius + bodyRadius;
+        const d3 = Math.hypot(dx, dy * 0.72, dz);
+        if (d3 <= hitDist + 0.44) {
+          const speed = Math.hypot(o.vel.x, o.vel.z);
+          if (targetState.invulnAge > 0 && d3 <= hitDist + 0.34) {
+            targetState.grazedIds.add(o.id);
+            closeCall = {
+              x: (targetPos.x + o.pos.x) * 0.5,
+              y: Math.max(0.45, (targetCenterY + o.pos.y) * 0.5),
+              z: (targetPos.z + o.pos.z) * 0.5,
+              dodged: true
+            };
+            break;
+          } else if (d3 > hitDist && speed > 5 && dx * o.vel.x + dz * o.vel.z >= 0 && o.damage >= 12) {
+            targetState.grazedIds.add(o.id);
+            if (Math.random() < 0.36) {
+              closeCall = {
+                x: (targetPos.x + o.pos.x) * 0.5,
+                y: Math.max(0.45, (targetCenterY + o.pos.y) * 0.5),
+                z: (targetPos.z + o.pos.z) * 0.5,
+                dodged: false
+              };
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (targetState.reaction === "knockdown" || targetState.reaction === "getup" || targetState.invulnAge > 0) {
+      return;
+    }
+    for (let i = 0; i < offenses.length; i++) {
+      const o = offenses[i];
+      if (consumedIds.has(o.id)) continue;
+      if (targetState.hitIds.has(o.id)) continue;
+      if (skipRedirectedCheck && attackerState.redirectedIds.has(o.id)) continue;
+      const dx = targetPos.x - o.pos.x;
+      const dy = targetCenterY - o.pos.y;
+      const dz = targetPos.z - o.pos.z;
+      const hitDist = o.radius + bodyRadius;
+      const dyWeighted = o.isAreaPush ? dy * 0.45 : dy * 0.72;
+      if (dx * dx + dyWeighted * dyWeighted + dz * dz > hitDist * hitDist) continue;
+      targetState.hitIds.add(o.id);
+      if (!o.isAreaPush && !o.isPersistentVortex) {
+        attackerSys.consumeOffense(o.id);
+      }
+      let dmg = o.damage;
+      if (o.element === "fire" && targetElement === "water") {
+        dmg *= 1.06;
+        vfx.spawnSteamCloud(targetPos.x, targetCenterY, targetPos.z, 5, 0.85);
+      }
+      targetState.hp = Math.max(0, targetState.hp - dmg);
+      targetState.ko = targetState.hp <= 0;
+      let kx = dx;
+      let kz = dz;
+      const distLen = Math.hypot(kx, kz);
+      if (distLen > 0.05) {
+        kx /= distLen;
+        kz /= distLen;
+      } else {
+        const vLen = Math.max(0.01, Math.hypot(o.vel.x, o.vel.z));
+        kx = o.vel.x / vLen;
+        kz = o.vel.z / vLen;
+      }
+      targetState.vel.x = kx * o.knockback;
+      targetState.vel.z = kz * o.knockback;
+      targetState.reactionStyle = "jab_head";
+      targetState.reactionHitLocalX = 0;
+      targetState.reactionHitRelY = Math.max(0.4, Math.min(1.65, o.pos.y - targetAirY));
+      targetState.reactionHitLocalZ = 1;
+      const shouldLaunch = targetState.ko || o.causesKnockdown || o.launchVy >= 2.8;
+      if (shouldLaunch) {
+        const launchPop = targetState.wasInFlight && !targetState.ko ? Math.min(3.2, Math.max(1.8, o.launchVy * 0.55)) : Math.max(3.6, o.launchVy);
+        targetState.vel.y = Math.max(targetState.vel.y * 0.25, launchPop);
+        targetState.wasLaunched = true;
+        targetState.reaction = "launched";
+        targetState.reactionAge = 0;
+        targetState.reactionDuration = 1.25;
+        hitStop = Math.max(hitStop, 0.042);
+        cameraShake = Math.max(cameraShake, 0.22);
+      } else {
+        targetState.reaction = "hitstun";
+        targetState.reactionAge = 0;
+        targetState.reactionDuration = 0.36;
+        hitStop = Math.max(hitStop, 0.024);
+        cameraShake = Math.max(cameraShake, 0.1);
+      }
+      const fxColor = getElementAccentHex(o.element);
+      vfx.spawnShockRing(targetPos.x, targetCenterY * 0.7, targetPos.z, fxColor, shouldLaunch ? 2.4 : 1.5);
+      vfx.spawnSparks(targetPos.x, targetCenterY, targetPos.z, fxColor, shouldLaunch ? 12 : 7, shouldLaunch ? 5.2 : 3.4);
+      break;
+    }
+  };
+  applyOffensesToTarget(_pOffenses, playerState, playerSys, enemyPos, enemyAirY, enemyElement, enemyState, consumedP, true);
+  applyOffensesToTarget(_eOffenses, enemyState, enemySys, playerPos, playerAirY, playerElement, playerState, consumedE, true);
+  if (_reflectedToP.length > 0) {
+    applyOffensesToTarget(_reflectedToP, playerState, playerSys, playerPos, playerAirY, playerElement, playerState, consumedP, false);
+  }
+  if (_reflectedToE.length > 0) {
+    applyOffensesToTarget(_reflectedToE, enemyState, enemySys, enemyPos, enemyAirY, enemyElement, enemyState, consumedE, false);
+  }
+  return { hitStop, cameraShake, clashLabel, closeCall };
+}
+const _meleeWallsScratch = [];
+const _segAB = new THREE.Vector3();
+const _segAP = new THREE.Vector3();
+const _segClosest = new THREE.Vector3();
+const _wallClosest = new THREE.Vector3();
+function closestPointOnSeg(a, b, p, out) {
+  _segAB.subVectors(b, a);
+  const lenSq = _segAB.lengthSq();
+  if (lenSq < 1e-6) return out.copy(b);
+  _segAP.subVectors(p, a);
+  const t = Math.max(0, Math.min(1, _segAP.dot(_segAB) / lenSq));
+  return out.copy(a).addScaledVector(_segAB, t);
+}
+function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, attackerElement, kind, comboStep, limbPrevPos, limbCurPos, impactStyle, reachMul, defenderPos, defenderAirY, defenderHeading, defenderState, attackerState, playerEarthSys, enemyEarthSys, vfx, isDuel) {
+  const fwdX = Math.sin(attackerHeading);
+  const fwdZ = Math.cos(attackerHeading);
+  const fxHex = getElementAccentHex(attackerElement);
+  _meleeWallsScratch.length = 0;
+  playerEarthSys.collectWalls(_meleeWallsScratch);
+  if (enemyEarthSys) enemyEarthSys.collectWalls(_meleeWallsScratch);
+  const chipDmg = comboStep === 2 ? 22 : 10;
+  for (let i = 0; i < _meleeWallsScratch.length; i++) {
+    const w = _meleeWallsScratch[i];
+    if (w.kind !== "solid") continue;
+    if (limbCurPos.y > w.pos.y + w.height + 0.35 || limbCurPos.y < w.pos.y - 0.25) continue;
+    const wallTargetY = Math.max(w.pos.y + 0.15, Math.min(w.pos.y + w.height, limbCurPos.y));
+    const wallCenter = _segClosest.set(w.pos.x, wallTargetY, w.pos.z);
+    const closest = closestPointOnSeg(limbPrevPos, limbCurPos, wallCenter, _wallClosest);
+    const dx = closest.x - w.pos.x;
+    const dz = closest.z - w.pos.z;
+    const contactR = w.radius + 0.28;
+    if (dx * dx + dz * dz <= contactR * contactR) {
+      const len = Math.max(0.01, Math.hypot(dx, dz));
+      const cx = w.pos.x + dx / len * w.radius;
+      const cz = w.pos.z + dz / len * w.radius;
+      playerEarthSys.damageWall(w.id, chipDmg);
+      enemyEarthSys?.damageWall(w.id, chipDmg);
+      vfx.spawnStrikeBurst(cx, limbCurPos.y, cz, fwdX, 0.1, fwdZ, 14071164, comboStep === 2 ? 1.65 : 1.15);
+      vfx.spawnSparks(cx, limbCurPos.y, cz, 12753761, comboStep === 2 ? 11 : 7, 4.2);
+      return {
+        hit: false,
+        hitWall: true,
+        hitStop: comboStep === 2 ? 0.05 : 0.032,
+        cameraShake: comboStep === 2 ? 0.13 : 0.07,
+        closeCall: null
+      };
+    }
+  }
+  if (!isDuel || defenderState.ko) {
+    return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
+  }
+  if (defenderState.reaction === "knockdown" || defenderState.reaction === "getup") {
+    return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
+  }
+  const defFootY = defenderAirY + 0.22;
+  const defHeadY = defenderAirY + 1.68;
+  const clampY = Math.max(defFootY, Math.min(defHeadY, limbCurPos.y));
+  const targetPt = _segClosest.set(defenderPos.x, clampY, defenderPos.z);
+  _segAB.subVectors(limbCurPos, limbPrevPos);
+  const segLenSq = _segAB.lengthSq();
+  let tSeg = 1;
+  if (segLenSq > 1e-6) {
+    _segAP.subVectors(targetPt, limbPrevPos);
+    tSeg = Math.max(0, Math.min(1, _segAP.dot(_segAB) / segLenSq));
+  }
+  const limbX = limbPrevPos.x + _segAB.x * tSeg;
+  const limbY = limbPrevPos.y + _segAB.y * tSeg;
+  const limbZ = limbPrevPos.z + _segAB.z * tSeg;
+  const ldx = defenderPos.x - limbX;
+  const ldy = clampY - limbY;
+  const ldz = defenderPos.z - limbZ;
+  const limbDist = Math.hypot(ldx, ldy * 0.65, ldz);
+  const bdx = defenderPos.x - attackerPos.x;
+  const bdz = defenderPos.z - attackerPos.z;
+  const bodyDist = Math.hypot(bdx, bdz);
+  const bodyDy = Math.abs(defenderAirY - attackerAirY);
+  const forwardDot = bodyDist > 0.05 ? bdx / bodyDist * fwdX + bdz / bodyDist * fwdZ : 1;
+  const maxPocket = (kind === "kick" ? 1.56 : 1.34) * reachMul;
+  const pocketHit = bodyDist <= maxPocket && bodyDy <= 1.35 && forwardDot >= 0.35;
+  if (defenderState.invulnAge > 0) {
+    if (bodyDist <= maxPocket + 0.48 && bodyDy <= 1.35 && forwardDot >= 0.2) {
+      return {
+        hit: false,
+        hitWall: false,
+        hitStop: 0,
+        cameraShake: 0,
+        closeCall: {
+          x: (attackerPos.x + defenderPos.x) * 0.5,
+          y: clampY,
+          z: (attackerPos.z + defenderPos.z) * 0.5,
+          dodged: true
+        }
+      };
+    }
+    return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
+  }
+  if (limbDist > 0.56 * reachMul && !pocketHit) {
+    if ((comboStep >= 1 || kind === "kick") && limbDist <= 0.84 * reachMul && bodyDy <= 1.2 && Math.random() < 0.26) {
+      return {
+        hit: false,
+        hitWall: false,
+        hitStop: 0,
+        cameraShake: 0,
+        closeCall: {
+          x: THREE.MathUtils.lerp(limbX, defenderPos.x, 0.5),
+          y: clampY,
+          z: THREE.MathUtils.lerp(limbZ, defenderPos.z, 0.5),
+          dodged: false
+        }
+      };
+    }
+    return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
+  }
+  const contactX = THREE.MathUtils.lerp(limbX, defenderPos.x, 0.35);
+  const contactY = Math.max(defenderAirY + 0.38, Math.min(defenderAirY + 1.64, limbY));
+  const contactZ = THREE.MathUtils.lerp(limbZ, defenderPos.z, 0.35);
+  const defFwdX = Math.sin(defenderHeading);
+  const defFwdZ = Math.cos(defenderHeading);
+  const defLeftX = Math.cos(defenderHeading);
+  const defLeftZ = -Math.sin(defenderHeading);
+  const relOffX = limbX - defenderPos.x;
+  const relOffZ = limbZ - defenderPos.z;
+  const hitLocalX = THREE.MathUtils.clamp((relOffX * defLeftX + relOffZ * defLeftZ) * 2.2, -1, 1);
+  const hitLocalZ = THREE.MathUtils.clamp((relOffX * defFwdX + relOffZ * defFwdZ) * 2.2, -1, 1);
+  const hitRelY = Math.max(0.25, Math.min(1.7, limbY - defenderAirY));
+  const isFinisher = comboStep === 2;
+  const dmg = comboStep === 0 ? 7 : comboStep === 1 ? 10 : 17;
+  defenderState.hp = Math.max(0, defenderState.hp - dmg);
+  defenderState.ko = defenderState.hp <= 0;
+  attackerState.energy = Math.min(attackerState.maxEnergy, attackerState.energy + 5);
+  const kx = bodyDist > 0.05 ? bdx / bodyDist : fwdX;
+  const kz = bodyDist > 0.05 ? bdz / bodyDist : fwdZ;
+  const kb = isFinisher ? 9.8 : comboStep === 1 ? 4.4 : 2.9;
+  defenderState.vel.x = kx * kb;
+  defenderState.vel.z = kz * kb;
+  defenderState.reactionStyle = impactStyle;
+  defenderState.reactionHitLocalX = hitLocalX;
+  defenderState.reactionHitRelY = hitRelY;
+  defenderState.reactionHitLocalZ = hitLocalZ;
+  if (isFinisher || defenderState.ko) {
+    const launchPop = defenderState.wasInFlight && !defenderState.ko ? 2.8 : impactStyle === "uppercut" ? 5.4 : 4.4;
+    defenderState.vel.y = Math.max(defenderState.vel.y * 0.25, launchPop);
+    defenderState.wasLaunched = true;
+    defenderState.reaction = "launched";
+    defenderState.reactionAge = 0;
+    defenderState.reactionDuration = 1.18;
+    vfx.spawnStrikeBurst(contactX, contactY, contactZ, kx, 0.15, kz, fxHex, 2.1);
+    vfx.spawnShockRing(defenderPos.x, contactY * 0.72, defenderPos.z, fxHex, 2.2);
+    vfx.spawnSparks(contactX, contactY, contactZ, fxHex, 13, 5.4);
+    return { hit: true, hitWall: false, hitStop: 0.086, cameraShake: 0.23, closeCall: null };
+  }
+  defenderState.reaction = "hitstun";
+  defenderState.reactionAge = 0;
+  defenderState.reactionDuration = comboStep === 1 ? 0.36 : 0.3;
+  vfx.spawnStrikeBurst(contactX, contactY, contactZ, kx, 0.05, kz, fxHex, comboStep === 1 ? 1.45 : 1.15);
+  vfx.spawnShockRing(contactX, contactY * 0.72, contactZ, fxHex, comboStep === 1 ? 1.4 : 1.1);
+  vfx.spawnSparks(contactX, contactY, contactZ, fxHex, comboStep === 1 ? 9 : 6, 3.8);
+  return {
+    hit: true,
+    hitWall: false,
+    hitStop: comboStep === 1 ? 0.056 : 0.042,
+    cameraShake: comboStep === 1 ? 0.125 : 0.085,
+    closeCall: null
+  };
+}
+class EnemyAIController {
+  constructor() {
+    __publicField(this, "strafeDir", 1);
+    __publicField(this, "strafeTimer", 1.8);
+    __publicField(this, "attackCooldown", 1.45);
+    __publicField(this, "meleeCooldown", 0.35);
+    __publicField(this, "rideTimer", 0);
+    __publicField(this, "rideCooldown", 5.5);
+    __publicField(this, "dodgeCooldown", 1.25);
+    __publicField(this, "specialCooldown", 7.5);
+    __publicField(this, "trapCooldown", 12);
+    // Long-press special flight state (balanced mix of ground combat & occasional sky bouts)
+    __publicField(this, "flightActive", false);
+    __publicField(this, "flightHoldElapsed", 0);
+    __publicField(this, "flightHoldTarget", 0);
+    __publicField(this, "flightSessionTimer", 0);
+    __publicField(this, "flightDescendTimer", 0);
+    __publicField(this, "flightCooldown", 7.5);
+    __publicField(this, "flightDesiredHeight", 2.6);
+    __publicField(this, "playerHighTime", 0);
+    __publicField(this, "airJumpTimer", 0.6);
+    __publicField(this, "activeChargeType", null);
+    __publicField(this, "chargeElapsed", 0);
+    __publicField(this, "chargeTarget", 0);
+  }
+  reset() {
+    this.strafeDir = Math.random() < 0.5 ? 1 : -1;
+    this.strafeTimer = 1.6;
+    this.attackCooldown = 1.15;
+    this.meleeCooldown = 0.35;
+    this.rideTimer = 0;
+    this.rideCooldown = 4.6;
+    this.dodgeCooldown = 1.15;
+    this.specialCooldown = 7;
+    this.trapCooldown = 11.5;
+    this.flightActive = false;
+    this.flightHoldElapsed = 0;
+    this.flightHoldTarget = 0;
+    this.flightSessionTimer = 0;
+    this.flightDescendTimer = 0;
+    this.flightCooldown = 7.2 + Math.random() * 2.5;
+    this.flightDesiredHeight = 2.5;
+    this.playerHighTime = 0;
+    this.airJumpTimer = 0.5;
+    this.activeChargeType = null;
+    this.chargeElapsed = 0;
+    this.chargeTarget = 0;
+  }
+  cancelFlight() {
+    this.flightActive = false;
+    this.flightHoldTarget = 0;
+    this.flightHoldElapsed = 0;
+    this.flightDescendTimer = 0;
+    this.flightCooldown = Math.max(this.flightCooldown, 5.5);
+  }
+  update(dt, enemyPos, playerPos, enemyElement, enemyState, playerState, playerActionTimer, enemyActionTimer, incomingThreatDist, enemyAirY = 0, playerAirY = 0, difficulty = 1) {
+    const out = {
+      analog: { x: 0, y: 0 },
+      dodgeDir: 0,
+      riding: false,
+      specialFlight: false,
+      ascend: false,
+      descend: false,
+      jump: false,
+      charging: false,
+      chargeLevel: 0,
+      chargeType: null,
+      triggerAttack: null,
+      triggerSpecial: false,
+      triggerTrap: false,
+      triggerMelee: null
+    };
+    if (enemyState.ko || playerState.ko || enemyState.reaction !== "none") {
+      this.activeChargeType = null;
+      this.chargeElapsed = 0;
+      if (enemyState.ko || enemyState.reaction === "launched" || enemyState.reaction === "knockdown" || enemyState.reaction === "getup") {
+        this.flightActive = false;
+        this.flightHoldElapsed = 0;
+        this.flightHoldTarget = 0;
+        this.flightDescendTimer = 0;
+      }
+      out.specialFlight = this.flightActive;
+      return out;
+    }
+    const diff = THREE.MathUtils.clamp(difficulty, 0.75, 2.25);
+    const cdScale = 1 / Math.pow(diff, 0.44);
+    const isAirOrFire = enemyElement === "fire" || enemyElement === "air";
+    const dx = playerPos.x - enemyPos.x;
+    const dz = playerPos.z - enemyPos.z;
+    const dist = Math.hypot(dx, dz);
+    const airGap = playerAirY - enemyAirY;
+    this.strafeTimer -= dt;
+    if (this.strafeTimer <= 0) {
+      this.strafeDir = Math.random() < 0.5 ? 1 : -1;
+      this.strafeTimer = (0.95 + Math.random() * 1.25) * Math.max(0.65, cdScale);
+    }
+    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    this.meleeCooldown = Math.max(0, this.meleeCooldown - dt);
+    this.rideCooldown = Math.max(0, this.rideCooldown - dt);
+    this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
+    this.specialCooldown = Math.max(0, this.specialCooldown - dt);
+    this.trapCooldown = Math.max(0, this.trapCooldown - dt);
+    this.flightCooldown = Math.max(0, this.flightCooldown - dt);
+    this.airJumpTimer = Math.max(0, this.airJumpTimer - dt);
+    if (playerAirY > 2.6) {
+      this.playerHighTime = Math.min(4, this.playerHighTime + dt);
+    } else {
+      this.playerHighTime = Math.max(0, this.playerHighTime - dt * 1.9);
+    }
+    const playerIsSustainedHigh = this.playerHighTime >= 1.05;
+    if (this.flightActive) {
+      this.flightSessionTimer -= dt;
+      const shouldLand = this.flightSessionTimer <= 0 && !playerIsSustainedHigh;
+      if (shouldLand) {
+        out.descend = true;
+        this.flightDescendTimer += dt;
+        if (enemyAirY <= 1.25 || this.flightDescendTimer >= 1.55) {
+          this.flightActive = false;
+          this.flightDescendTimer = 0;
+          this.flightCooldown = (isAirOrFire ? 12.5 : 14.5) + Math.random() * 6.5 * cdScale;
+        }
+      } else {
+        this.flightDescendTimer = 0;
+        const desiredAlt = playerIsSustainedHigh ? THREE.MathUtils.clamp(playerAirY + 0.35, 2.2, 22) : this.flightDesiredHeight;
+        const altDiff = desiredAlt - enemyAirY;
+        if (altDiff > 0.45) out.ascend = true;
+        else if (altDiff < -0.58 && enemyAirY > 1.35) out.descend = true;
+      }
+      out.specialFlight = this.flightActive;
+    } else if (this.flightHoldTarget > 0) {
+      this.flightHoldElapsed += dt;
+      if (this.flightHoldElapsed >= this.flightHoldTarget) {
+        this.flightHoldTarget = 0;
+        this.flightHoldElapsed = 0;
+        this.flightActive = true;
+        this.flightDescendTimer = 0;
+        this.flightSessionTimer = playerIsSustainedHigh ? 4.8 : 2.8 + Math.random() * 1.4;
+        this.flightDesiredHeight = playerIsSustainedHigh ? THREE.MathUtils.clamp(playerAirY + 0.45, 2.4, 22) : 2 + Math.random() * 1.2;
+        out.specialFlight = true;
+        out.ascend = true;
+      }
+    } else if (playerIsSustainedHigh && airGap > 1.6 && this.flightCooldown <= 3.6 && Math.random() < dt * 1.45 || this.flightCooldown <= 0 && Math.random() < dt * ((isAirOrFire ? 0.09 : 0.065) * diff)) {
+      this.flightHoldTarget = 0.34;
+      this.flightHoldElapsed = 0;
+    }
+    if (this.activeChargeType !== null) {
+      const maxHold = getMaxChargeHoldSeconds(enemyElement, this.activeChargeType);
+      const extraCost = this.chargeElapsed / maxHold * MAX_CHARGE_EXTRA_ENERGY;
+      const baseCost = ATTACK_BASE_ENERGY[this.activeChargeType];
+      this.chargeElapsed += dt;
+      const level = Math.min(1, this.chargeElapsed / maxHold);
+      const lowEnergy = enemyState.energy < baseCost + extraCost + 4;
+      if (this.chargeElapsed >= this.chargeTarget || lowEnergy || dist < 1.55 && Math.abs(airGap) < 1.6) {
+        out.triggerAttack = { type: this.activeChargeType, charge: level };
+        this.activeChargeType = null;
+        this.chargeElapsed = 0;
+        this.attackCooldown = (1.35 + Math.random() * 0.8) * cdScale;
+        return out;
+      }
+      out.charging = true;
+      out.chargeLevel = level;
+      out.chargeType = this.activeChargeType;
+      return out;
+    }
+    if (enemyActionTimer > 0.08) {
+      return out;
+    }
+    const dodgeChanceScale = THREE.MathUtils.clamp(diff, 0.8, 1.65);
+    if (incomingThreatDist < 4.4 || dist < 1.95 && Math.abs(airGap) < 1.6 && playerActionTimer > 0.1) {
+      if (this.dodgeCooldown <= 0 && enemyState.energy >= 8 && Math.random() < (dist < 1.95 ? 0.34 : 0.46) * dodgeChanceScale) {
+        out.dodgeDir = this.strafeDir > 0 ? 1 : -1;
+        this.dodgeCooldown = (1.22 + Math.random() * 0.65) * cdScale;
+        return out;
+      }
+      if (incomingThreatDist < 4.2 && this.attackCooldown <= 0.35 && enemyState.energy >= ATTACK_BASE_ENERGY.leg1) {
+        out.triggerAttack = { type: "leg1", charge: Math.random() < 0.35 * dodgeChanceScale ? 0.35 : 0 };
+        this.attackCooldown = 1.65 * cdScale;
+        return out;
+      }
+    }
+    if (enemyElement !== "air" && this.specialCooldown <= 0 && enemyState.energy >= 30 && dist < 11.5 && Math.random() < dt * (0.45 * diff)) {
+      out.triggerSpecial = true;
+      this.specialCooldown = 8.2 * cdScale;
+    }
+    if (this.trapCooldown <= 0 && enemyState.energy >= 46 && dist >= 1.8 && dist <= 12.5 && playerState.reaction === "none" && Math.random() < dt * (0.34 * diff)) {
+      out.triggerTrap = true;
+      this.trapCooldown = 20.5 - Math.min(5, (diff - 1) * 4.5);
+      return out;
+    }
+    if (!out.specialFlight) {
+      if (this.rideTimer > 0) {
+        this.rideTimer -= dt;
+        if (enemyState.energy < 10 || dist < 4.2 && airGap < 1) {
+          this.rideTimer = 0;
+        } else {
+          out.riding = true;
+          const nx2 = dx / Math.max(0.01, dist);
+          const nz2 = dz / Math.max(0.01, dist);
+          out.analog.x = THREE.MathUtils.clamp(nx2 * 0.8 + -nz2 * this.strafeDir * 0.5, -1, 1);
+          out.analog.y = THREE.MathUtils.clamp(nz2 * 0.8 + nx2 * this.strafeDir * 0.5, -1, 1);
+          return out;
+        }
+      } else if (dist > 7.4 && this.rideCooldown <= 0 && enemyState.energy > 42 && Math.random() < dt * (1.15 * diff)) {
+        this.rideTimer = 1.8 + Math.random() * 1.1;
+        this.rideCooldown = 6.2 * cdScale;
+      }
+    }
+    const verticalClose = Math.abs(airGap) < 1.65;
+    const wantsBrawl = dist < 3.6 && verticalClose;
+    const preferredMin = wantsBrawl ? 1.12 : out.specialFlight ? 2.4 : enemyElement === "air" ? 2.4 : 2;
+    const preferredMax = out.specialFlight ? 6.2 : enemyElement === "fire" ? 4.8 : 5.4;
+    const nx = dx / Math.max(0.01, dist);
+    const nz = dz / Math.max(0.01, dist);
+    const sx = -nz * this.strafeDir;
+    const sz = nx * this.strafeDir;
+    let fwdFactor = 0.28;
+    if (dist > preferredMax) fwdFactor = 0.9;
+    else if (dist < preferredMin) fwdFactor = -0.38;
+    else if (wantsBrawl && dist > 1.35) fwdFactor = 0.45;
+    const strafeWeight = dist < 4.5 ? 0.62 : 0.36;
+    out.analog.x = THREE.MathUtils.clamp(nx * fwdFactor + sx * strafeWeight, -1, 1);
+    out.analog.y = THREE.MathUtils.clamp(nz * fwdFactor + sz * strafeWeight, -1, 1);
+    if (!out.specialFlight && incomingThreatDist < 2.8 && Math.random() < dt * (1.45 * diff)) {
+      out.jump = true;
+    }
+    if (dist < 2.25 && verticalClose && this.meleeCooldown <= 0 && playerState.reaction !== "knockdown") {
+      out.triggerMelee = Math.random() < 0.54 ? "punch" : "kick";
+      this.meleeCooldown = (0.26 + Math.random() * 0.2) * cdScale;
+      return out;
+    }
+    const effectiveRange = out.specialFlight ? 14.5 : 11.5;
+    if (this.attackCooldown <= 0 && dist < effectiveRange && playerState.reaction !== "knockdown") {
+      const roll = Math.random();
+      let chosen = "hand1";
+      if (roll < 0.36) chosen = "hand1";
+      else if (roll < 0.68) chosen = "hand2";
+      else if (roll < 0.92) chosen = "leg2";
+      else chosen = "leg1";
+      if (enemyElement === "air" && chosen === "leg2" && dist > 4.2) {
+        chosen = "hand2";
+      }
+      const cost = ATTACK_BASE_ENERGY[chosen];
+      if (enemyState.energy >= cost) {
+        const chargeProb = THREE.MathUtils.clamp((playerActionTimer <= 0 ? 0.52 : 0.3) * diff, 0.25, 0.78);
+        const wantsCharge = enemyState.energy >= cost + 14 && Math.random() < chargeProb;
+        if (wantsCharge) {
+          const maxHold = getMaxChargeHoldSeconds(enemyElement, chosen);
+          this.activeChargeType = chosen;
+          this.chargeElapsed = 0;
+          this.chargeTarget = Math.min(maxHold, 0.4 + Math.random() * (maxHold * 0.7));
+          out.charging = true;
+          out.chargeLevel = 0.02;
+          out.chargeType = chosen;
+        } else {
+          out.triggerAttack = { type: chosen, charge: 0 };
+          this.attackCooldown = (1.35 + Math.random() * 0.85) * cdScale;
+        }
+      }
+    }
+    return out;
+  }
+}
+export {
+  ATTACK_BASE_ENERGY,
+  CombatVfxSystem,
+  EnemyAIController,
+  MAX_CHARGE_EXTRA_ENERGY,
+  MAX_CHARGE_HOLD_SECONDS,
+  createFighterCombatState,
+  getMaxChargeHoldSeconds,
+  resetFighterCombatState,
+  resolveElementalCombat,
+  resolveMeleeComboStrike,
+  stepFighterBodyPhysics
+};
+
+================================================================================
