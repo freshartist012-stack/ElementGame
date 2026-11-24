@@ -25,7 +25,7 @@ class LocalWebAssetHandler(private val context: Context) {
             val safePath = sanitizeRelativePath(rawPath)
             if (safePath != null) {
                 try {
-                    var finalPath = safePath
+                    var finalPath: String = safePath
                     var found: java.io.InputStream? = null
                     for (t in listOf(safePath, "$safePath.js", "$safePath/index.js")) {
                         try {
