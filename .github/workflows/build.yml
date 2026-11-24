@@ -1,4 +1,4 @@
-name: Build Signed AAB
+name: Build Signed AAB and APK
 
 on:
   push:
@@ -24,8 +24,20 @@ jobs:
           -Pandroid.injected.signing.store.password=${{ secrets.STORE_PASSWORD }} \
           -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
           -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }}
+      - name: Build Signed APK
+        run: |
+          ./gradlew assembleRelease \
+          -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/keystore.jks \
+          -Pandroid.injected.signing.store.password=${{ secrets.STORE_PASSWORD }} \
+          -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
+          -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }}
       - name: Upload AAB
         uses: actions/upload-artifact@v4
         with:
-          name: ElementGame-release
+          name: ElementGame-aab
           path: app/build/outputs/bundle/release/app-release.aab
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElementGame-apk
+          path: app/build/outputs/apk/release/app-release.apk
