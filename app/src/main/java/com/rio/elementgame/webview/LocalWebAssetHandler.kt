@@ -25,8 +25,19 @@ class LocalWebAssetHandler(private val context: Context) {
             val safePath = sanitizeRelativePath(rawPath)
             if (safePath != null) {
                 try {
-                    val stream = context.assets.open(safePath)
-                    val mimeType = resolveMimeType(safePath)
+                    var finalPath = safePath
+                    var found: java.io.InputStream? = null
+                    for (t in listOf(safePath, "$safePath.js", "$safePath/index.js")) {
+                        try {
+                            found = context.assets.open(t)
+                            finalPath = t
+                            break
+                        } catch (_: IOException) {
+                        }
+                    }
+                    val stream = found ?: return notFoundResponse()
+                    val mimeType = resolveMimeType(finalPath)
+
                     return WebResourceResponse(
                         mimeType,
                         "utf-8",
