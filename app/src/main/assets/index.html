@@ -13,6 +13,54 @@
   </head>
   <body class="bg-[#14171d] text-[#f3f1ed] antialiased selection:bg-[#d07a56]/30 selection:text-white overflow-hidden">
     <div id="root"></div>
+    <script>
+(function () {
+  var box = null;
+  var lines = [];
+  function show(msg) {
+    lines.push(String(msg).slice(0, 300));
+    if (!box) {
+      box = document.createElement('div');
+      box.style.cssText = 'position:fixed;left:0;right:0;top:0;max-height:60%;overflow:auto;z-index:99999;background:#7a0000;color:#fff;font:12px monospace;padding:8px;white-space:pre-wrap';
+      document.documentElement.appendChild(box);
+    }
+    box.textContent = lines.join(String.fromCharCode(10));
+  }
+  window.addEventListener('error', function (e) {
+    show('ERROR: ' + (e.message || 'resource or script failed') + (e.filename ? ' @ ' + e.filename + ':' + e.lineno : ''));
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) {
+    show('PROMISE: ' + (e.reason && e.reason.message ? e.reason.message : e.reason));
+  });
+  var oe = console.error;
+  console.error = function () {
+    show('console.error: ' + Array.prototype.slice.call(arguments).join(' '));
+    oe.apply(console, arguments);
+  };
+  setTimeout(function () {
+    var root = document.getElementById('root');
+    var gl = false;
+    try { var cv = document.createElement('canvas'); gl = !!(cv.getContext('webgl2') || cv.getContext('webgl')); } catch (x) {}
+    var bad = [];
+    try {
+      performance.getEntriesByType('resource').forEach(function (r) {
+        if (r.responseStatus >= 400) bad.push(r.responseStatus + ' ' + r.name.slice(-60));
+      });
+    } catch (x) {}
+    var info = 'root children: ' + (root ? root.children.length : 'none') + ' | webgl: ' + gl;
+    if (bad.length) info += ' | failed: ' + bad.join(', ');
+    if (!root || root.children.length === 0 || bad.length || lines.length) {
+      show('DEBUG ' + info);
+    } else {
+      var d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:99999;color:#999;font:10px monospace';
+      d.textContent = info;
+      document.documentElement.appendChild(d);
+      setTimeout(function () { d.remove(); }, 6000);
+    }
+  }, 5000);
+})();
+</script>
     <script type="module" src="./js/main.js"></script>
   </body>
 </html>
