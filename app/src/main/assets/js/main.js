@@ -1,3 +1,4 @@
+import "./network/MultiplayerPanel.js";
 import "./storage/GameStateStorage.js";
 import "./network/NetworkSession.js";
 import { jsx } from "../vendor/react-jsx-runtime.js";
