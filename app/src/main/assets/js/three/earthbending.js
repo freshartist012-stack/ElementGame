@@ -1341,5 +1341,3 @@ class EarthbendingSystem {
 export {
   EarthbendingSystem
 };
-
-================================================================================

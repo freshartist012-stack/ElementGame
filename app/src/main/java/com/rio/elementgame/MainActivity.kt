@@ -151,5 +151,3 @@ class MainActivity : AppCompatActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 }
-
-================================================================================

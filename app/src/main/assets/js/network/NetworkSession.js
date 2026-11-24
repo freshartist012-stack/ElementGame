@@ -58,5 +58,3 @@ export class NetworkSession {
 
 export const networkSession = new NetworkSession();
 window.KinesisNetwork = networkSession;
-
-================================================================================

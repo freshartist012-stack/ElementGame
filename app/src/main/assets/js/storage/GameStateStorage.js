@@ -45,5 +45,3 @@ export const GameStateStorage = {
 };
 
 window.KinesisStorage = GameStateStorage;
-
-================================================================================

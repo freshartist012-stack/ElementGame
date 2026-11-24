@@ -114,5 +114,3 @@ function createAreaLightMaterial(intensity) {
 export {
   RoomEnvironment
 };
-
-================================================================================

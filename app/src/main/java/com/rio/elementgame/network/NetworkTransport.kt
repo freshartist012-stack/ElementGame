@@ -50,5 +50,3 @@ class OfflineLoopbackTransport : NetworkTransport {
         role = SessionRole.OFFLINE_SOLO
     }
 }
-
-================================================================================

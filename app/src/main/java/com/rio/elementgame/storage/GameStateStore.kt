@@ -28,5 +28,3 @@ class GameStateStore(context: Context) {
         private const val PREFS_NAME = "kinesis_arena_state"
     }
 }
-
-================================================================================
