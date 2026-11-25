@@ -1,3 +1,4 @@
+import { sfxFrame, sfxHits } from "../audio/Sfx.js";
 import { mpFrame, mpRemoteOut } from "../network/MpRuntime.js";
 import { jsx, jsxs } from "../../vendor/react-jsx-runtime.js";
 import { useEffect, useRef, useState } from "../../vendor/react.js";
@@ -2074,6 +2075,8 @@ const Viewport3D = ({
       ) : null;
       const playerTrapView = targetingEnemy2 && activeTrapOut.victimSide === "enemy" ? null : activeTrapOut;
       if (window.KinesisMP?.active) mpFrame(player, enemy, { mx: _moveDir.x, mz: _moveDir.z, mag: inputMag, ride: p.rideMode, asc: playerAscendNow, desc: playerDescendNow, chg: player.chargingType, atk: playerAttackToRun, mel: playerMeleeNow, spc: playerSpecialNow, dod: playerDodgeNow, jmp: playerJumpNow }, simDt);
+      sfxHits(player, enemy, p.element, activeEnemy1Element);
+      sfxFrame("p", p.element, playerAttackToRun, playerMeleeNow, playerSpecialNow, playerDodgeNow, playerJumpNow, 1);
       const pTotalLift = updateFighterStep(
         player,
         playerRig,
@@ -2156,6 +2159,7 @@ const Viewport3D = ({
         if (eMag > 1e-4) _enemyMoveDir.normalize();
         const enemy1TrapView = targetingEnemy2 && activeTrapOut.victimSide === "enemy" ? null : activeTrapOut;
         const e1RideMode = aiOut?.specialFlight ? "special" : aiOut?.riding ? "normal" : "none";
+        if (aiOut) sfxFrame("e", activeEnemy1Element, aiOut.triggerAttack, aiOut.triggerMelee, aiOut.triggerSpecial, aiOut.dodgeDir, aiOut.jump, Math.max(0.25, 1 - Math.hypot(enemy.pos.x - player.pos.x, enemy.pos.z - player.pos.z) / 22));
         eTotalLift = updateFighterStep(
           enemy,
           enemyRig,
