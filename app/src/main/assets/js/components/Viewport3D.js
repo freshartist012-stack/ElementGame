@@ -1,3 +1,4 @@
+import { mpFrame, mpRemoteOut } from "../network/MpRuntime.js";
 import { jsx, jsxs } from "../../vendor/react-jsx-runtime.js";
 import { useEffect, useRef, useState } from "../../vendor/react.js";
 import * as THREE from "../../vendor/three.js";
@@ -1960,7 +1961,7 @@ const Viewport3D = ({
             const d2 = Math.hypot(o.pos.x - enemy.pos.x, o.pos.z - enemy.pos.z);
             if (d2 < closestThreat1) closestThreat1 = d2;
           }
-          aiOut = ai.update(
+          aiOut = window.KinesisMP?.active ? mpRemoteOut() : ai.update(
             simDt,
             enemy.pos,
             player.pos,
@@ -2072,6 +2073,7 @@ const Viewport3D = ({
         player.pos.z
       ) : null;
       const playerTrapView = targetingEnemy2 && activeTrapOut.victimSide === "enemy" ? null : activeTrapOut;
+      if (window.KinesisMP?.active) mpFrame(player, enemy, { mx: _moveDir.x, mz: _moveDir.z, mag: inputMag, ride: p.rideMode, asc: playerAscendNow, desc: playerDescendNow, chg: player.chargingType, atk: playerAttackToRun, mel: playerMeleeNow, spc: playerSpecialNow, dod: playerDodgeNow, jmp: playerJumpNow }, simDt);
       const pTotalLift = updateFighterStep(
         player,
         playerRig,
