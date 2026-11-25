@@ -199,6 +199,22 @@ function App() {
     window.addEventListener("kinesis:toggle-pause", onHostTogglePause);
     return () => window.removeEventListener("kinesis:toggle-pause", onHostTogglePause);
   }, [togglePause]);
+  useEffect(() => {
+    const onMpStart = (e) => {
+      const d = e.detail || {};
+      if (d.me) setElement(d.me);
+      if (d.them) setEnemyElement(d.them);
+      setMode("duel");
+      setPaused(false);
+      setRideMode("none");
+      setAscendHeld(false);
+      setDescendHeld(false);
+      setDuelSnapshot((prev) => ({ ...prev, winner: null, koPhaseActive: false, koWinner: null }));
+      setResetNonce((n) => n + 1);
+    };
+    window.addEventListener("kinesis:mp-start", onMpStart);
+    return () => window.removeEventListener("kinesis:mp-start", onMpStart);
+  }, []);
   const highlightAttack = useCallback((type) => {
     const el = elementRef.current;
     if (rideModeRef.current === "normal" && (el === "earth" && (type === "leg1" || type === "leg2") || (el === "fire" || el === "water") && type === "leg2")) {
