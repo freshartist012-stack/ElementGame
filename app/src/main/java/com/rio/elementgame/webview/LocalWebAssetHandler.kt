@@ -68,6 +68,7 @@ class LocalWebAssetHandler(private val context: Context) {
             lower.endsWith(".css") -> "text/css"
             lower.endsWith(".svg") -> "image/svg+xml"
             lower.endsWith(".json") -> "application/json"
+            lower.endsWith(".wav") -> "audio/wav"
             else -> "text/plain"
         }
     }
