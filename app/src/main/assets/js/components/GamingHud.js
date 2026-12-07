@@ -1,6 +1,7 @@
 import { Fragment, jsx, jsxs } from "../../vendor/react-jsx-runtime.js";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "../../vendor/lucide-react.js";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Crosshair, Music, SkipForward } from "../../vendor/lucide-react.js";
 import { useEffect, useRef, useState } from "../../vendor/react.js";
+import { MUSIC_TRACKS } from "../audio/musicEngine.js";
 import { ATTACK_BASE_ENERGY } from "../three/combatPhysics.js";
 import { AnalogStick } from "./AnalogStick.js";
 const ELEMENT_LABELS = {
@@ -34,7 +35,7 @@ const ELEMENT_LABELS = {
     trap: ["Vacuum", "Trap"]
   },
   water: {
-    hand1: ["Water", "Punch"],
+    hand1: ["Water", "Whip"],
     hand2: ["Octopus", "Whips"],
     leg1: ["Ring", "Redirect"],
     leg2: ["Freeze", "Blast"],
@@ -83,7 +84,13 @@ const GamingHud = ({
   activeMeleeKind = null,
   meleeComboStep = 0,
   onAttackChargeStart,
-  onAttackRelease
+  onAttackRelease,
+  showSwitchFocus = false,
+  focusTargetLabel,
+  onSwitchFocus,
+  musicEnabled = true,
+  musicTrackIndex = 0,
+  onSwitchMusicTrack
 }) => {
   const [pressedBtn, setPressedBtn] = useState(null);
   const [holdingRide, setHoldingRide] = useState(false);
@@ -287,6 +294,29 @@ const GamingHud = ({
     );
   };
   return /* @__PURE__ */ jsxs(Fragment, { children: [
+    onSwitchMusicTrack && /* @__PURE__ */ jsxs(
+      "button",
+      {
+        type: "button",
+        "aria-label": `Switch Music Track (${MUSIC_TRACKS[musicTrackIndex]?.title ?? "Track"})`,
+        title: "Switch Music Track",
+        ...bindTouchAction("musicSwitch", onSwitchMusicTrack),
+        style: {
+          bottom: `calc(max(10px, env(safe-area-inset-bottom)) + ${stickSize + 10}px)`,
+          left: "max(12px, env(safe-area-inset-left))"
+        },
+        className: `fixed z-20 pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10.5px] font-semibold backdrop-blur-sm touch-none transition-transform duration-100 active:scale-95 whitespace-nowrap shadow-[0_6px_16px_rgba(0,0,0,0.48)] ${pressedBtn === "musicSwitch" ? "bg-[#ffd166] text-[#14171d] border-white" : musicEnabled ? "bg-[#14171d]/85 border-white/20 text-[#f3f1ed] hover:border-[#ffd166]/65" : "bg-[#14171d]/75 border-white/12 text-white/55 hover:text-white/85"}`,
+        children: [
+          /* @__PURE__ */ jsx(Music, { className: "w-3 h-3 text-[#ffd166] shrink-0" }),
+          /* @__PURE__ */ jsxs("span", { className: "tabular-nums text-[#ffd166]", children: [
+            musicTrackIndex + 1,
+            "/6"
+          ] }),
+          /* @__PURE__ */ jsx("span", { className: "max-w-[92px] truncate", children: musicEnabled ? MUSIC_TRACKS[musicTrackIndex]?.title ?? "Music" : "Muted" }),
+          /* @__PURE__ */ jsx(SkipForward, { className: "w-3 h-3 opacity-75 shrink-0" })
+        ]
+      }
+    ),
     /* @__PURE__ */ jsx(
       "div",
       {
@@ -358,6 +388,23 @@ const GamingHud = ({
                 /* @__PURE__ */ jsx("span", { className: "text-[10.5px] font-bold", children: labels.trap[0] }),
                 /* @__PURE__ */ jsx("span", { className: "text-[8px] opacity-75", children: labels.trap[1] })
               ] })
+            }
+          ),
+          showSwitchFocus && onSwitchFocus && /* @__PURE__ */ jsxs(
+            "button",
+            {
+              type: "button",
+              "aria-label": `Switch Focus Target (${focusTargetLabel ?? "Next Rival"})`,
+              ...bindTouchAction("switchFocus", onSwitchFocus),
+              style: { right: 12, bottom: 204 },
+              className: `pointer-events-auto absolute inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10.5px] font-bold tracking-wide touch-none transition-transform duration-100 active:scale-95 whitespace-nowrap shadow-[0_6px_16px_rgba(0,0,0,0.55)] ${pressedBtn === "switchFocus" ? "bg-[#ffd166] text-[#14171d] border-white" : "bg-[#181c23]/[0.95] text-[#ffd166] border-[#ffd166]/65 hover:border-[#ffd166]"}`,
+              children: [
+                /* @__PURE__ */ jsx(Crosshair, { className: "w-3.5 h-3.5" }),
+                /* @__PURE__ */ jsxs("span", { children: [
+                  "Focus",
+                  focusTargetLabel ? `: ${focusTargetLabel}` : ""
+                ] })
+              ]
             }
           ),
           showSpecialBtn && labels.special && /* @__PURE__ */ jsx(

@@ -2,6 +2,7 @@ var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 import * as THREE from "../../vendor/three.js";
+import { seededRandom } from "../utils/rng.js";
 const TRAP_COOLDOWN_SEC = 18;
 const TRAP_ENERGY_COST = 45;
 const TRAP_MAX_DURATION = 6.4;
@@ -161,6 +162,9 @@ class TrapSystem {
     __publicField(this, "stage", "idle");
     __publicField(this, "casterSide", null);
     __publicField(this, "victimSide", null);
+    __publicField(this, "casterSlot", -1);
+    __publicField(this, "victimSlot", -1);
+    __publicField(this, "victimIsAi", true);
     __publicField(this, "trapElement", "earth");
     __publicField(this, "stageElapsed", 0);
     __publicField(this, "postHitDuration", 0.85);
@@ -179,9 +183,10 @@ class TrapSystem {
     __publicField(this, "sourceSurgeActive", false);
     __publicField(this, "sourceSurgePos", new THREE.Vector3());
     __publicField(this, "sourceSurgeAge", 0);
-    // Cooldowns per fighter
+    // Cooldowns per fighter (and per 4-fighter slot)
     __publicField(this, "playerCooldown", 0);
     __publicField(this, "enemyCooldown", 0);
+    __publicField(this, "slotCooldowns", [0, 0, 0, 0]);
     // Initiation Projectile Visuals (Orb for Earth/Water/Air; Jagged Bolt for Fire)
     __publicField(this, "projGroup", new THREE.Group());
     __publicField(this, "projCoreMesh");
@@ -212,9 +217,16 @@ class TrapSystem {
     __publicField(this, "airTrapGroup", new THREE.Group());
     __publicField(this, "airOrbOuter");
     __publicField(this, "airOrbOuterMat");
-    __publicField(this, "airOrbInner");
+    __publicField(this, "airOrbVacuumUniforms", {
+      uTime: { value: 0 },
+      uOpacity: { value: 1 }
+    });
     __publicField(this, "airWindBands", []);
     __publicField(this, "airBandMat");
+    __publicField(this, "airBandUniforms", {
+      uTime: { value: 0 },
+      uOpacity: { value: 1 }
+    });
     // Pre-allocated cutscene camera vectors
     __publicField(this, "camFocusPos", new THREE.Vector3());
     __publicField(this, "camTargetPos", new THREE.Vector3());
@@ -391,42 +403,156 @@ class TrapSystem {
     }
     this.group.add(this.earthDebrisGroup);
     this.airOrbOuterMat = trackMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 14412542,
-        emissive: 3718648,
-        emissiveIntensity: 0.25,
-        roughness: 0.12,
-        metalness: 0.04,
+      new THREE.ShaderMaterial({
+        uniforms: this.airOrbVacuumUniforms,
         transparent: true,
-        opacity: 0.44,
-        depthWrite: false
+        depthWrite: false,
+        side: THREE.FrontSide,
+        vertexShader: `
+          uniform float uTime;
+          varying vec3 vNormalW;
+          varying vec3 vViewDir;
+          varying vec3 vLocalPos;
+          void main() {
+            vLocalPos = position;
+            float ripple = sin(position.y * 14.0 - uTime * 9.0 + position.x * 8.0) * 0.011
+                         + cos(position.z * 12.0 + uTime * 7.5) * 0.008;
+            vec3 displaced = position + normal * ripple;
+            vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
+            vNormalW = normalize(mat3(modelMatrix) * normal);
+            vViewDir = normalize(cameraPosition - worldPos.xyz);
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uOpacity;
+          varying vec3 vNormalW;
+          varying vec3 vViewDir;
+          varying vec3 vLocalPos;
+          float hash3(vec3 p) {
+            p = fract(p * 0.3183099 + 0.1);
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+          }
+          float noise3(vec3 x) {
+            vec3 i = floor(x);
+            vec3 f = fract(x);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(mix(hash3(i + vec3(0,0,0)), hash3(i + vec3(1,0,0)), f.x),
+                  mix(hash3(i + vec3(0,1,0)), hash3(i + vec3(1,1,0)), f.x), f.y),
+              mix(mix(hash3(i + vec3(0,0,1)), hash3(i + vec3(1,0,1)), f.x),
+                  mix(hash3(i + vec3(0,1,1)), hash3(i + vec3(1,1,1)), f.x), f.y),
+              f.z
+            );
+          }
+          float fbm(vec3 p) {
+            float v = 0.0;
+            float a = 0.5;
+            for (int i = 0; i < 3; i++) {
+              v += a * noise3(p);
+              p = p * 2.1 + vec3(1.7, -2.3, 0.9);
+              a *= 0.5;
+            }
+            return v;
+          }
+          void main() {
+            vec3 n = normalize(vNormalW);
+            vec3 v = normalize(vViewDir);
+            float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.35);
+            float ang = atan(vLocalPos.z, vLocalPos.x);
+            vec3 swirlCoord = vec3(
+              vLocalPos.x * 5.2 + cos(ang + uTime * 5.4) * 1.1,
+              vLocalPos.y * 6.8 - uTime * 2.2,
+              vLocalPos.z * 5.2 + sin(ang + uTime * 5.4) * 1.1
+            );
+            float vapor = fbm(swirlCoord);
+            float streak = smoothstep(0.42, 0.82, vapor);
+            // Low-pressure desaturated vacuum core with subtle cool condensation rim
+            vec3 coreCol = vec3(0.16, 0.22, 0.28);
+            vec3 rimCol = mix(vec3(0.76, 0.84, 0.90), vec3(0.92, 0.96, 0.99), streak);
+            vec3 col = mix(coreCol, rimCol, clamp(fresnel * 1.15 + streak * 0.38, 0.0, 1.0));
+            float alpha = clamp((0.12 + fresnel * 0.52 + streak * 0.24) * uOpacity, 0.0, 0.78);
+            gl_FragColor = vec4(col, alpha);
+          }
+        `
       })
     );
-    this.airOrbOuter = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.34, 18, 14)), this.airOrbOuterMat);
-    const innerOrbMat = trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 15792639,
-        transparent: true,
-        opacity: 0.22,
-        wireframe: true
-      })
-    );
-    this.airOrbInner = new THREE.Mesh(trackGeo(new THREE.IcosahedronGeometry(0.27, 1)), innerOrbMat);
+    this.airOrbOuter = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.35, 24, 18)), this.airOrbOuterMat);
     this.airBandMat = trackMat(
-      new THREE.MeshBasicMaterial({
-        color: 14742270,
+      new THREE.ShaderMaterial({
+        uniforms: this.airBandUniforms,
         transparent: true,
-        opacity: 0.78,
-        side: THREE.DoubleSide
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalW;
+          varying vec3 vViewDir;
+          void main() {
+            vUv = uv;
+            vec4 worldPos = modelMatrix * vec4(position, 1.0);
+            vNormalW = normalize(mat3(modelMatrix) * normal);
+            vViewDir = normalize(cameraPosition - worldPos.xyz);
+            gl_Position = projectionMatrix * viewMatrix * worldPos;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform float uOpacity;
+          varying vec2 vUv;
+          varying vec3 vNormalW;
+          varying vec3 vViewDir;
+          float hash2(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          }
+          float noise2(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash2(i);
+            float b = hash2(i + vec2(1.0, 0.0));
+            float c = hash2(i + vec2(0.0, 1.0));
+            float d = hash2(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+          void main() {
+            float edgeFade = sin(vUv.x * 3.14159265);
+            float n = noise2(vec2(vUv.x * 10.0 - uTime * 7.5, vUv.y * 4.0 + uTime * 2.0));
+            float wisp = smoothstep(0.24, 0.88, n) * pow(edgeFade, 0.65);
+            float rim = 1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir)));
+            vec3 col = mix(vec3(0.74, 0.82, 0.88), vec3(0.95, 0.98, 1.0), wisp * 0.7 + rim * 0.25);
+            float alpha = clamp(wisp * 0.56 * uOpacity, 0.0, 0.68);
+            if (alpha < 0.015) discard;
+            gl_FragColor = vec4(col, alpha);
+          }
+        `
       })
     );
-    const bandGeo = trackGeo(new THREE.TorusGeometry(0.32, 0.018, 6, 24));
-    for (let i = 0; i < 3; i++) {
-      const band = new THREE.Mesh(bandGeo, this.airBandMat);
+    for (let i = 0; i < 4; i++) {
+      const arcPts = [];
+      const steps = 18;
+      const rBase = 0.36 + i % 2 * 0.045;
+      const span = Math.PI * (1.15 + i % 3 * 0.22);
+      const yAmplitude = 0.16 + i % 2 * 0.06;
+      for (let s = 0; s <= steps; s++) {
+        const u = s / steps;
+        const a = u * span;
+        const r = rBase + Math.sin(u * Math.PI) * 0.035;
+        arcPts.push(new THREE.Vector3(
+          Math.cos(a) * r,
+          Math.sin(u * Math.PI * 1.4 - 0.7) * yAmplitude,
+          Math.sin(a) * r
+        ));
+      }
+      const arcCurve = new THREE.CatmullRomCurve3(arcPts);
+      const arcGeo = trackGeo(new THREE.TubeGeometry(arcCurve, 20, 0.018 + i % 2 * 6e-3, 6, false));
+      const band = new THREE.Mesh(arcGeo, this.airBandMat);
       this.airWindBands.push(band);
       this.airTrapGroup.add(band);
     }
-    this.airTrapGroup.add(this.airOrbOuter, this.airOrbInner);
+    this.airTrapGroup.add(this.airOrbOuter);
     this.airTrapGroup.visible = false;
     this.group.add(this.airTrapGroup);
   }
@@ -434,6 +560,9 @@ class TrapSystem {
     this.stage = "idle";
     this.casterSide = null;
     this.victimSide = null;
+    this.casterSlot = -1;
+    this.victimSlot = -1;
+    this.victimIsAi = true;
     this.stageElapsed = 0;
     this.breakProgress = 0;
     this.breakPulse = 0;
@@ -444,6 +573,7 @@ class TrapSystem {
     this.sourceSurgeActive = false;
     this.playerCooldown = 0;
     this.enemyCooldown = 0;
+    this.slotCooldowns.fill(0);
     for (let i = 0; i < this.earthDebris.length; i++) {
       this.earthDebris[i].active = false;
       this.earthDebris[i].mesh.visible = false;
@@ -462,24 +592,24 @@ class TrapSystem {
     for (let c = 0; c < count; c++) {
       const chunk = this.earthDebris[this.nextDebrisIdx];
       this.nextDebrisIdx = (this.nextDebrisIdx + 1) % this.earthDebris.length;
-      const angle = c / Math.max(1, count) * Math.PI * 2 + Math.random() * 0.65;
-      const rad = heavyShatter ? 0.55 + Math.random() * 0.35 : 0.42 + Math.random() * 0.2;
-      const speedOut = heavyShatter ? 3.2 + Math.random() * 3.4 : 2.1 + Math.random() * 2.1;
-      const speedUp = heavyShatter ? 3.8 + Math.random() * 3.2 : 2.4 + Math.random() * 2;
+      const angle = c / Math.max(1, count) * Math.PI * 2 + seededRandom() * 0.65;
+      const rad = heavyShatter ? 0.55 + seededRandom() * 0.35 : 0.42 + seededRandom() * 0.2;
+      const speedOut = heavyShatter ? 3.2 + seededRandom() * 3.4 : 2.1 + seededRandom() * 2.1;
+      const speedUp = heavyShatter ? 3.8 + seededRandom() * 3.2 : 2.4 + seededRandom() * 2;
       chunk.active = true;
       chunk.age = 0;
       chunk.maxAge = heavyShatter ? 1.15 : 0.85;
-      chunk.baseScale = heavyShatter ? 0.85 + Math.random() * 0.7 : 0.52 + Math.random() * 0.4;
+      chunk.baseScale = heavyShatter ? 0.85 + seededRandom() * 0.7 : 0.52 + seededRandom() * 0.4;
       chunk.pos.set(
         centerPos.x + Math.cos(angle) * rad,
-        baseY + (heavyShatter ? 0.35 + Math.random() * 0.55 : 0.45 + Math.random() * 0.35),
+        baseY + (heavyShatter ? 0.35 + seededRandom() * 0.55 : 0.45 + seededRandom() * 0.35),
         centerPos.z + Math.sin(angle) * rad
       );
       chunk.vel.set(Math.cos(angle) * speedOut, speedUp, Math.sin(angle) * speedOut);
       chunk.rotVel.set(
-        (Math.random() - 0.5) * 14,
-        (Math.random() - 0.5) * 14,
-        (Math.random() - 0.5) * 14
+        (seededRandom() - 0.5) * 14,
+        (seededRandom() - 0.5) * 14,
+        (seededRandom() - 0.5) * 14
       );
       chunk.mesh.visible = true;
       chunk.mesh.position.copy(chunk.pos);
@@ -522,27 +652,39 @@ class TrapSystem {
   getCooldown(side) {
     return side === "player" ? this.playerCooldown : this.enemyCooldown;
   }
+  getSlotCooldown(slotIdx) {
+    return this.slotCooldowns[slotIdx] ?? 0;
+  }
   isActive() {
     return this.stage !== "idle";
   }
   isFighterLocked(side) {
     return (this.stage === "post_hit_open" || this.stage === "trapped") && this.victimSide === side || (this.stage === "charging_bolt" || this.stage === "post_hit_open") && this.casterSide === side;
   }
+  isSlotLocked(slotIdx) {
+    return (this.stage === "post_hit_open" || this.stage === "trapped") && this.victimSlot === slotIdx || (this.stage === "charging_bolt" || this.stage === "post_hit_open") && this.casterSlot === slotIdx;
+  }
   isVictimTrapped(side) {
     return this.stage === "trapped" && this.victimSide === side;
   }
-  canStart(side, energy, isDuel) {
+  isSlotVictimTrapped(slotIdx) {
+    return this.stage === "trapped" && this.victimSlot === slotIdx;
+  }
+  canStart(side, energy, isDuel, slotIdx) {
     if (this.stage !== "idle") return { ok: false };
-    const cd = this.getCooldown(side);
+    const cd = slotIdx !== void 0 ? this.getSlotCooldown(slotIdx) : this.getCooldown(side);
     if (cd > 0.05) return { ok: false, reason: `TRAP READY IN ${cd.toFixed(1)}S` };
     if (isDuel && energy < TRAP_ENERGY_COST) return { ok: false, reason: "LOW ENERGY!" };
     return { ok: true };
   }
-  trigger(casterSide, caster, target, envWaterSys, vfx, isDuel) {
-    const chk = this.canStart(casterSide, caster.energy, isDuel);
+  trigger(casterSide, caster, target, envWaterSys, vfx, isDuel, casterSlotIdx = casterSide === "player" ? 0 : 1, victimSlotIdx = casterSide === "player" ? 1 : 0, victimIsAi = casterSide === "player") {
+    const chk = this.canStart(casterSide, caster.energy, isDuel, casterSlotIdx);
     if (!chk.ok) return { triggered: false, energySpent: 0, reason: chk.reason };
     this.casterSide = casterSide;
     this.victimSide = casterSide === "player" ? "enemy" : "player";
+    this.casterSlot = casterSlotIdx;
+    this.victimSlot = victimSlotIdx;
+    this.victimIsAi = victimIsAi;
     this.trapElement = caster.element;
     this.stageElapsed = 0;
     this.breakProgress = 0;
@@ -552,6 +694,9 @@ class TrapSystem {
     this.projRedirected = false;
     if (casterSide === "player") this.playerCooldown = TRAP_COOLDOWN_SEC;
     else this.enemyCooldown = TRAP_COOLDOWN_SEC;
+    if (casterSlotIdx >= 0 && casterSlotIdx < 4) {
+      this.slotCooldowns[casterSlotIdx] = TRAP_COOLDOWN_SEC;
+    }
     if (caster.element === "fire") {
       this.stage = "charging_bolt";
       vfx.spawnShockRing(caster.pos.x, caster.airY + 0.9, caster.pos.z, 8246268, 2);
@@ -596,6 +741,13 @@ class TrapSystem {
   }
   tapBreakFree(side, vfx, victimPos, victimAirY) {
     if (this.stage !== "trapped" || this.victimSide !== side) return false;
+    return this.applyBreakTap(vfx, victimPos, victimAirY);
+  }
+  tapSlotBreakFree(slotIdx, vfx, victimPos, victimAirY) {
+    if (this.stage !== "trapped" || this.victimSlot !== slotIdx) return false;
+    return this.applyBreakTap(vfx, victimPos, victimAirY);
+  }
+  applyBreakTap(vfx, victimPos, victimAirY) {
     this.breakProgress = Math.min(1, this.breakProgress + TRAP_BREAK_PER_TAP);
     this.breakPulse = 1;
     this.breakTapCount += 1;
@@ -610,11 +762,16 @@ class TrapSystem {
   update(dt, player, enemy, envWaterSys, playerWalls, enemyWalls, vfx, isDuel) {
     if (this.playerCooldown > 0) this.playerCooldown = Math.max(0, this.playerCooldown - dt);
     if (this.enemyCooldown > 0) this.enemyCooldown = Math.max(0, this.enemyCooldown - dt);
+    for (let i = 0; i < 4; i++) {
+      if (this.slotCooldowns[i] > 0) this.slotCooldowns[i] = Math.max(0, this.slotCooldowns[i] - dt);
+    }
     this.updateEarthDebris(dt);
     const out = {
       stage: this.stage,
       casterSide: this.casterSide,
       victimSide: this.victimSide,
+      casterSlot: this.casterSlot,
+      victimSlot: this.victimSlot,
       trapElement: this.stage === "idle" ? null : this.trapElement,
       casterPoseProgress: 0,
       casterOpeningGround: false,
@@ -650,6 +807,10 @@ class TrapSystem {
     this.stageElapsed += dt;
     if ((this.stage === "charging_bolt" || this.stage === "projectile") && (caster.ko || caster.reaction === "knockdown" || caster.reaction === "launched")) {
       this.stage = "idle";
+      this.casterSide = null;
+      this.victimSide = null;
+      this.casterSlot = -1;
+      this.victimSlot = -1;
       this.hideAllActiveVisuals();
       out.stage = "idle";
       return out;
@@ -814,10 +975,11 @@ class TrapSystem {
           out.stage = "post_hit_open";
           out.victimHeld = true;
           out.victimEntryBlend = 0;
+          out.victimHpDrain = victim.ko ? 0 : 9;
           out.casterOpeningGround = this.trapElement === "earth";
           out.justTriggeredImpact = true;
-          out.hitStop = 0.055;
-          out.cameraShake = 0.2;
+          out.hitStop = 0.065;
+          out.cameraShake = 0.24;
           out.bannerText = this.trapElement === "earth" ? "EARTH FISSURE TRAP!" : this.trapElement === "water" ? "BLOODBENDING GRIP!" : this.trapElement === "fire" ? "ELECTROCUTION!" : "AIR SUFFOCATION!";
           return out;
         }
@@ -895,21 +1057,23 @@ class TrapSystem {
       if (this.breakPulse > 0) {
         this.breakPulse = Math.max(0, this.breakPulse - dt * 2.9);
       }
-      if (this.victimSide === "enemy" && !victim.ko) {
+      if (this.victimIsAi && !victim.ko) {
         this.cpuBreakTimer -= dt;
         if (this.cpuBreakTimer <= 0) {
-          this.cpuBreakTimer = 0.34 + Math.random() * 0.14;
-          this.tapBreakFree("enemy", vfx, victim.pos, victim.airY);
+          this.cpuBreakTimer = 0.42 + seededRandom() * 0.18;
+          this.tapBreakFree(this.victimSide, vfx, victim.pos, victim.airY);
         }
       }
       out.victimBreakPulse = this.breakPulse;
       out.victimBreakTapCount = this.breakTapCount;
       out.victimBreakProgress = this.breakProgress;
-      out.victimHpDrain = 6.2 * dt;
+      out.victimHpDrain = 11.8 * dt;
       if (this.trapElement === "water") {
-        out.victimEnergyDrain = 15 * dt;
+        out.victimEnergyDrain = 18 * dt;
       } else if (this.trapElement === "air") {
-        out.victimEnergyDrain = 6 * dt;
+        out.victimEnergyDrain = 8 * dt;
+      } else {
+        out.victimEnergyDrain = 4.5 * dt;
       }
       this.renderElementTrapVisuals(caster, victim, 1, false);
       if (isDuel) {
@@ -938,8 +1102,8 @@ class TrapSystem {
         if (this.trapElement === "earth") {
           this.spawnEarthRockDebris(victim.pos, victim.airY, 16, true);
         }
-        vfx.spawnShockRing(victim.pos.x, victim.airY + 0.9, victim.pos.z, broken ? 16777215 : fxHex, 2.7);
-        vfx.spawnSparks(victim.pos.x, victim.airY + 1, victim.pos.z, broken ? 16777215 : fxHex, 14, 5.4);
+        vfx.spawnShockRing(victim.pos.x, victim.airY + 0.9, victim.pos.z, broken ? 16777215 : fxHex, 3.1);
+        vfx.spawnSparks(victim.pos.x, victim.airY + 1, victim.pos.z, broken ? 16777215 : fxHex, 18, 6.2);
         _tmpDir.subVectors(victim.pos, caster.pos);
         _tmpDir.y = 0;
         if (_tmpDir.lengthSq() < 1e-4) _tmpDir.set(Math.sin(caster.heading), 0, Math.cos(caster.heading));
@@ -948,13 +1112,18 @@ class TrapSystem {
         out.victimReleaseKnockDirZ = _tmpDir.z;
         out.justBrokenFree = broken && !victim.ko;
         out.justExpired = expired;
-        out.cameraShake = broken ? 0.22 : 0.14;
+        if (!victim.ko) {
+          out.victimHpDrain += broken ? 7.5 : 10.5;
+        }
+        out.cameraShake = broken ? 0.28 : 0.22;
         if (broken && !victim.ko) {
           out.bannerText = "BROKE FREE!";
         }
         this.stage = "idle";
         this.casterSide = null;
         this.victimSide = null;
+        this.casterSlot = -1;
+        this.victimSlot = -1;
         this.hideAllActiveVisuals();
         out.stage = "idle";
         out.victimHeld = false;
@@ -1017,19 +1186,53 @@ class TrapSystem {
     } else {
       victim.rig.headPivot.getWorldPosition(_tmpHeadPos);
       this.airTrapGroup.position.set(_tmpHeadPos.x, _tmpHeadPos.y + 0.08, _tmpHeadPos.z);
-      this.airOrbOuter.rotation.y += 0.06;
-      this.airOrbInner.rotation.set(-this.stageElapsed * 5.2, this.stageElapsed * 4.2, 0);
+      this.airOrbVacuumUniforms.uTime.value = this.stageElapsed;
+      this.airBandUniforms.uTime.value = this.stageElapsed;
+      const orbFade = isOpening ? Math.min(1, openFrac * 1.4) : 1;
+      this.airOrbVacuumUniforms.uOpacity.value = orbFade;
+      this.airBandUniforms.uOpacity.value = orbFade;
+      this.airOrbOuter.rotation.y += 0.045;
       const squeeze = isOpening ? 0.35 + openFrac * 0.65 : 1 - Math.min(0.18, this.stageElapsed * 0.04) + this.breakPulse * 0.14;
       this.airTrapGroup.scale.setScalar(squeeze);
       for (let i = 0; i < this.airWindBands.length; i++) {
         const b = this.airWindBands[i];
+        const tighten = 1 - Math.min(0.14, this.stageElapsed * 0.025);
+        b.scale.setScalar(tighten);
         b.rotation.set(
-          0.55 * i + Math.sin(this.stageElapsed * 4.8 + i) * 0.3,
-          this.stageElapsed * (6 + i * 1.8),
-          0.4 * i
+          0.48 * i + Math.sin(this.stageElapsed * 4.2 + i * 1.3) * 0.34,
+          this.stageElapsed * (6.8 + i * 1.9) + i * 1.57,
+          0.36 * (i % 2 === 0 ? 1 : -1)
         );
       }
     }
+  }
+  getTrapWorldSpatial(out, casterPos, casterAirY, victimPos, victimAirY) {
+    if (this.stage === "idle") return false;
+    if (this.stage === "charging_bolt") {
+      out.x = casterPos.x;
+      out.y = casterAirY + 1.25;
+      out.z = casterPos.z;
+      out.vx = 0;
+      out.vy = 0;
+      out.vz = 0;
+      return true;
+    }
+    if (this.stage === "projectile") {
+      out.x = this.projPos.x;
+      out.y = this.projPos.y;
+      out.z = this.projPos.z;
+      out.vx = this.projVel.x;
+      out.vy = this.projVel.y;
+      out.vz = this.projVel.z;
+      return true;
+    }
+    out.x = victimPos.x;
+    out.y = victimAirY + 1.1;
+    out.z = victimPos.z;
+    out.vx = 0;
+    out.vy = 0;
+    out.vz = 0;
+    return true;
   }
   dispose() {
     for (let i = 0; i < this.geometries.length; i++) this.geometries[i].dispose();

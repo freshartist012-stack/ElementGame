@@ -2,14 +2,28 @@ var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 import * as THREE from "../../vendor/three.js";
+import { createEnvironmentPropTextureSet } from "./textures.js";
+import { seededRandom } from "../utils/rng.js";
 let _nextFireCombatId = 1e5;
 const FLAME_VERT = (
   /* glsl */
   `
+  uniform float uTime;
+  uniform float uSeed;
+  uniform float uSpeed;
+  uniform float uTurbulence;
   varying vec2 vUv;
   void main() {
     vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec3 pos = position;
+    float h = clamp(uv.y, 0.0, 1.0);
+    float t = uTime * uSpeed + uSeed * 11.3;
+    float swayX = sin(h * 5.6 - t * 1.35) * 0.14 + cos(h * 9.4 - t * 2.1 + uSeed) * 0.06;
+    float swayZ = cos(h * 4.8 - t * 1.15 + uSeed * 2.1) * 0.12;
+    pos.x += swayX * pow(h, 1.15) * uTurbulence;
+    pos.z += swayZ * pow(h, 1.15) * uTurbulence;
+    pos.y += sin(uv.x * 6.2831 - t) * 0.045 * h;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
   }
 `
 );
@@ -44,11 +58,11 @@ const FLAME_TONGUE_FRAG = (
 
   float fbm(vec2 p) {
     float v = 0.0;
-    float a = 0.55;
-    for (int i = 0; i < 3; i++) {
+    float a = 0.54;
+    for (int i = 0; i < 4; i++) {
       v += a * noise(p);
-      p = p * 2.07 + vec2(13.1, 7.7);
-      a *= 0.5;
+      p = p * 2.09 + vec2(13.1, 7.7);
+      a *= 0.48;
     }
     return v;
   }
@@ -59,36 +73,42 @@ const FLAME_TONGUE_FRAG = (
 
     float t = uTime * uSpeed + uSeed * 19.37;
 
-    float curl = (fbm(vec2(y * 2.4 - t * 0.9, uSeed * 5.3)) - 0.5) * (0.24 + 0.62 * y) * uTurbulence;
-    float n1 = fbm(vec2(x * 2.7 + uSeed * 3.1, y * 3.4 - t));
-    float n2 = fbm(vec2(x * 5.4 - t * 0.35, y * 6.2 - t * 1.45 + uSeed * 11.1));
-    float turb = mix(n1, n2, 0.45);
+    // Domain-warped rising convection plumes + detached flickering flame licks
+    float warp = (fbm(vec2(y * 2.6 - t * 0.95, uSeed * 5.3 + x * 0.9)) - 0.5) * (0.22 + 0.68 * y) * uTurbulence;
+    float n1 = fbm(vec2(x * 2.9 + warp * 1.4 + uSeed * 3.1, y * 3.8 - t * 1.12));
+    float n2 = fbm(vec2(x * 6.2 - t * 0.42, y * 7.1 - t * 1.68 + uSeed * 11.1));
+    float turb = mix(n1, n2, 0.46);
 
-    float widthProfile = mix(0.82, 0.14, pow(y, uTaper)) * smoothstep(0.0, 0.14, y);
-    float dist = abs(x - curl) / max(0.07, widthProfile);
+    float widthProfile = mix(0.84, 0.11, pow(y, uTaper)) * smoothstep(0.0, 0.13, y);
+    float dist = abs(x - warp) / max(0.06, widthProfile);
 
-    float edge = dist + (turb - 0.46) * (0.62 + 0.68 * y) * uTurbulence;
-    float body = smoothstep(1.02, 0.16, edge);
-    float tipCut = smoothstep(1.02, 0.46, y + (turb - 0.5) * 0.52 * uTurbulence);
-    float baseFade = smoothstep(0.0, 0.1, y);
+    float edge = dist + (turb - 0.47) * (0.64 + 0.72 * y) * uTurbulence;
+    float body = smoothstep(1.02, 0.14, edge);
+    float tipLick = smoothstep(1.03, 0.42, y + (turb - 0.5) * 0.58 * uTurbulence);
+    float baseFade = smoothstep(0.0, 0.09, y);
 
-    float intensity = body * tipCut * baseFade;
+    float intensity = body * tipLick * baseFade;
     if (intensity < 0.015) discard;
 
+    // Physical blackbody radiation temperature curve: intense white/blue gas ignition root -> gold -> deep crimson
+    float centerHot = (1.0 - clamp(dist, 0.0, 1.0)) * (1.0 - y * 0.78);
     float heat = clamp(
-      intensity * (1.12 - y * 0.62) + (1.0 - clamp(dist, 0.0, 1.0)) * 0.36 * (1.0 - y * 0.8) * uCoreHeat,
+      intensity * (1.08 - y * 0.66) + centerHot * 0.42 * uCoreHeat,
       0.0,
       1.0
     );
 
-    vec3 colCrimson = vec3(0.88, 0.11, 0.01);
-    vec3 colOrange = vec3(1.0, 0.42, 0.03);
-    vec3 colGold = vec3(1.0, 0.82, 0.22);
-    vec3 colWhite = vec3(1.0, 0.97, 0.84);
+    vec3 colCrimson = vec3(0.76, 0.07, 0.01);
+    vec3 colOrange = vec3(1.0, 0.36, 0.02);
+    vec3 colGold = vec3(1.0, 0.80, 0.19);
+    vec3 colWhite = vec3(1.0, 0.97, 0.86);
+    vec3 colBlueRoot = vec3(0.45, 0.78, 1.0);
 
-    vec3 color = mix(colCrimson, colOrange, smoothstep(0.08, 0.42, heat));
-    color = mix(color, colGold, smoothstep(0.42, 0.76, heat));
-    color = mix(color, colWhite, smoothstep(0.76, 0.98, heat));
+    vec3 color = mix(colCrimson, colOrange, smoothstep(0.08, 0.40, heat));
+    color = mix(color, colGold, smoothstep(0.40, 0.72, heat));
+    color = mix(color, colWhite, smoothstep(0.72, 0.95, heat));
+    float blueMask = smoothstep(0.24, 0.04, y) * smoothstep(0.72, 0.96, heat) * clamp(uCoreHeat - 0.85, 0.0, 1.0);
+    color = mix(color, colBlueRoot, blueMask * 0.55);
 
     float alpha = intensity * uOpacity;
     gl_FragColor = vec4(color * alpha, alpha);
@@ -98,12 +118,17 @@ const FLAME_TONGUE_FRAG = (
 const FIREBALL_CORE_VERT = (
   /* glsl */
   `
+  uniform float uTime;
+  uniform float uSeed;
   varying vec2 vUv;
   varying vec3 vNormalView;
   varying vec3 vViewPos;
   void main() {
     vUv = uv;
-    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    float t = uTime * 5.2 + uSeed * 7.3;
+    float boil = sin(position.x * 13.0 + t) * cos(position.y * 11.0 - t * 1.2) * sin(position.z * 14.0 + t * 0.8);
+    vec3 displaced = position + normal * (boil * 0.055);
+    vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
     vViewPos = -mvPos.xyz;
     vNormalView = normalize(normalMatrix * normal);
     gl_Position = projectionMatrix * mvPos;
@@ -140,10 +165,10 @@ const FIREBALL_CORE_FRAG = (
   float fbm(vec2 p) {
     float v = 0.0;
     float a = 0.55;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
       v += a * noise(p);
-      p = p * 2.1 + vec2(9.2, 4.3);
-      a *= 0.5;
+      p = p * 2.13 + vec2(9.2, 4.3);
+      a *= 0.48;
     }
     return v;
   }
@@ -153,24 +178,58 @@ const FIREBALL_CORE_FRAG = (
     vec3 V = normalize(vViewPos);
     float ndotv = clamp(dot(N, V), 0.0, 1.0);
 
-    float t = uTime * 3.8 + uSeed * 7.0;
-    float turb = fbm(vUv * vec2(6.0, 4.0) - vec2(0.0, t));
-    float rimSoft = pow(ndotv, 1.35);
-    float flameRim = smoothstep(0.05, 0.95, rimSoft + (turb - 0.5) * 0.45);
+    float t = uTime * 4.4 + uSeed * 7.0;
+    float warp = fbm(vUv * vec2(4.0, 3.0) - vec2(t * 0.3, t * 0.7));
+    float turb = fbm(vUv * vec2(7.0, 5.0) - vec2(warp * 1.5, t * 1.15));
+    float rimSoft = pow(ndotv, 1.28);
+    float flameRim = smoothstep(0.04, 0.94, rimSoft + (turb - 0.5) * 0.5);
 
-    float heat = clamp(ndotv * 0.72 + turb * 0.48, 0.0, 1.0);
-    vec3 cOuter = vec3(0.95, 0.22, 0.02);
-    vec3 cMid = vec3(1.0, 0.62, 0.08);
-    vec3 cCore = vec3(1.0, 0.96, 0.78);
+    float heat = clamp(ndotv * 0.68 + turb * 0.54, 0.0, 1.0);
+    vec3 cDark = vec3(0.55, 0.06, 0.01);
+    vec3 cOuter = vec3(0.98, 0.25, 0.02);
+    vec3 cMid = vec3(1.0, 0.66, 0.1);
+    vec3 cCore = vec3(1.0, 0.97, 0.82);
 
-    vec3 color = mix(cOuter, cMid, smoothstep(0.25, 0.65, heat));
-    color = mix(color, cCore, smoothstep(0.65, 0.95, heat));
+    vec3 color = mix(cDark, cOuter, smoothstep(0.12, 0.42, heat));
+    color = mix(color, cMid, smoothstep(0.42, 0.72, heat));
+    color = mix(color, cCore, smoothstep(0.72, 0.96, heat));
 
     float alpha = flameRim * uOpacity;
     gl_FragColor = vec4(color * alpha, alpha);
   }
 `
 );
+function createSmokeSpriteTexture() {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const blobs = [
+      [64, 64, 52, 0.34],
+      [52, 56, 36, 0.28],
+      [78, 58, 34, 0.26],
+      [60, 76, 35, 0.24],
+      [70, 46, 30, 0.22]
+    ];
+    for (const [cx, cy, r, a] of blobs) {
+      const grad = ctx.createRadialGradient(cx, cy, r * 0.12, cx, cy, r);
+      grad.addColorStop(0, `rgba(255,255,255,${a})`);
+      grad.addColorStop(0.52, `rgba(220,215,212,${a * 0.52})`);
+      grad.addColorStop(1, "rgba(180,175,172,0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 function createFlameMaterial(seed, speed = 3.6, turbulence = 1, taper = 0.8, coreHeat = 1) {
   const uniforms = {
     uTime: { value: 0 },
@@ -213,8 +272,12 @@ function createCoreMaterial(seed) {
 const _tmpVec = new THREE.Vector3();
 const _tmpVec2 = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
+const _localDown = new THREE.Vector3(0, -1, 0);
 const _quat = new THREE.Quaternion();
+const _bootQuat = new THREE.Quaternion();
 const _dirVec = new THREE.Vector3();
+const _bootDir = new THREE.Vector3();
+const _velDir = new THREE.Vector3();
 const FIRE_STICK_COORDS = [
   [5.2, 4.2],
   [-5.5, -3.6],
@@ -227,11 +290,16 @@ class FirebendingSystem {
   constructor(isSoftwareGl = false, includeArenaProps = false) {
     __publicField(this, "group", new THREE.Group());
     __publicField(this, "items", []);
+    __publicField(this, "smokePuffs", []);
     __publicField(this, "rings", []);
     __publicField(this, "geometries", []);
     __publicField(this, "materials", []);
+    __publicField(this, "textures", []);
     // Environment Fire Sticks & Ignitable Ground Fire Patches
     __publicField(this, "hasArenaProps", false);
+    __publicField(this, "woodStakeMat");
+    __publicField(this, "ironBowlMat");
+    __publicField(this, "propTex");
     __publicField(this, "fireSticks", []);
     __publicField(this, "groundFires", []);
     __publicField(this, "absorbWisps", []);
@@ -261,22 +329,38 @@ class FirebendingSystem {
     __publicField(this, "hoverPhase", 0);
     __publicField(this, "hoverEmberTimer", 0);
     __publicField(this, "hoverRingTimer", 0);
+    __publicField(this, "hoverVx", 0);
+    __publicField(this, "hoverVy", 0);
+    __publicField(this, "hoverVz", 0);
+    __publicField(this, "hoverPrevCharX", 0);
+    __publicField(this, "hoverPrevCharZ", 0);
+    __publicField(this, "hasHoverPrevPos", false);
+    __publicField(this, "hoverHeading", 0);
+    __publicField(this, "hoverIsFlight", false);
     __publicField(this, "globalTime", 0);
+    // Audio telemetry queues
+    __publicField(this, "pendingFireLaunches", []);
+    __publicField(this, "pendingFireImpacts", []);
+    __publicField(this, "hoverIgnitePending", 0);
+    __publicField(this, "shieldBrokenPending", false);
+    __publicField(this, "activeTheme", "training");
+    __publicField(this, "activePropTint", new THREE.Color(16777215));
+    __publicField(this, "activeWetness", 0);
     this.hasArenaProps = includeArenaProps;
-    const flamePlaneGeo = new THREE.PlaneGeometry(0.56, 0.78);
-    flamePlaneGeo.translate(0, 0.14, 0);
-    const shieldPlaneGeo = new THREE.PlaneGeometry(0.76, 1);
-    shieldPlaneGeo.translate(0, 0.5, 0);
-    const coreGeo = new THREE.SphereGeometry(0.14, 16, 12);
-    const jetPlaneGeo = new THREE.PlaneGeometry(0.32, 0.72);
+    const flamePlaneGeo = new THREE.PlaneGeometry(1.12, 1.52, 4, 8);
+    flamePlaneGeo.translate(0, 0.24, 0);
+    const shieldPlaneGeo = new THREE.PlaneGeometry(1.32, 1.85, 4, 8);
+    shieldPlaneGeo.translate(0, 0.85, 0);
+    const coreGeo = new THREE.SphereGeometry(0.32, 20, 16);
+    const jetPlaneGeo = new THREE.PlaneGeometry(0.42, 0.88, 3, 6);
     jetPlaneGeo.rotateZ(Math.PI);
-    jetPlaneGeo.translate(0, -0.36, 0);
-    const tailPlaneGeo = new THREE.PlaneGeometry(0.36, 0.85);
+    jetPlaneGeo.translate(0, -0.44, 0);
+    const tailPlaneGeo = new THREE.PlaneGeometry(0.84, 1.95, 4, 8);
     tailPlaneGeo.rotateZ(Math.PI);
-    tailPlaneGeo.translate(0, -0.42, 0);
-    const emberGeo = new THREE.BoxGeometry(0.025, 0.11, 0.025);
-    const nozzleGlowGeo = new THREE.SphereGeometry(0.065, 10, 8);
-    const ringGeo = new THREE.RingGeometry(0.28, 0.48, 32);
+    tailPlaneGeo.translate(0, -0.88, 0);
+    const emberGeo = new THREE.BoxGeometry(0.055, 0.22, 0.055);
+    const nozzleGlowGeo = new THREE.SphereGeometry(0.09, 10, 8);
+    const ringGeo = new THREE.RingGeometry(0.44, 0.82, 32);
     ringGeo.rotateX(-Math.PI / 2);
     this.geometries.push(
       flamePlaneGeo,
@@ -344,7 +428,7 @@ class FirebendingSystem {
         this.materials.push(coreMat, auraMat, tailMat);
         const coreMesh = new THREE.Mesh(coreGeo, coreMat);
         const auraMesh = new THREE.Mesh(flamePlaneGeo, auraMat);
-        auraMesh.scale.set(1.15, 1.15, 1.15);
+        auraMesh.scale.set(1.38, 1.38, 1.38);
         const tailGroup = new THREE.Group();
         const tailA = new THREE.Mesh(tailPlaneGeo, tailMat);
         const tailB = new THREE.Mesh(tailPlaneGeo, tailMat);
@@ -388,7 +472,9 @@ class FirebendingSystem {
         const { mat, uniforms } = createFlameMaterial(seed, 3.8, 1.25, 0.85, 1);
         this.materials.push(mat);
         const mesh2 = new THREE.Mesh(shieldPlaneGeo, mat);
-        group.add(mesh2);
+        const meshSide = new THREE.Mesh(shieldPlaneGeo, mat);
+        meshSide.rotation.y = Math.PI / 2.4;
+        group.add(mesh2, meshSide);
         group.visible = false;
         this.group.add(group);
         const item2 = {
@@ -458,11 +544,37 @@ class FirebendingSystem {
       this.items.push(item);
       return item;
     };
-    for (let i = 0; i < 44; i++) makeItem("stream", i);
+    for (let i = 0; i < 64; i++) makeItem("stream", i);
     for (let i = 0; i < 14; i++) makeItem("fireball", i);
     for (let i = 0; i < 4; i++) makeItem("absorbed", i + 20);
     for (let i = 0; i < 14; i++) makeItem("shield", i);
-    for (let i = 0; i < 56; i++) makeItem("ember", i);
+    for (let i = 0; i < 72; i++) makeItem("ember", i);
+    const smokeTex = createSmokeSpriteTexture();
+    this.textures.push(smokeTex);
+    for (let i = 0; i < 36; i++) {
+      const sMat = new THREE.SpriteMaterial({
+        map: smokeTex,
+        color: 3880242,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false
+      });
+      this.materials.push(sMat);
+      const sprite = new THREE.Sprite(sMat);
+      sprite.visible = false;
+      this.group.add(sprite);
+      this.smokePuffs.push({
+        sprite,
+        mat: sMat,
+        active: false,
+        age: 0,
+        duration: 1.05,
+        vel: new THREE.Vector3(),
+        baseScale: 0.9,
+        maxOpacity: 0.45,
+        seed: i * 1.37
+      });
+    }
     for (let i = 0; i < 16; i++) {
       const rMat = new THREE.MeshBasicMaterial({
         color: 16736792,
@@ -486,6 +598,8 @@ class FirebendingSystem {
       });
     }
     if (includeArenaProps) {
+      const propTex = createEnvironmentPropTextureSet(isSoftwareGl ? 2 : 8);
+      this.propTex = propTex;
       const stakeGeo = new THREE.CylinderGeometry(0.055, 0.085, 1.35, 8);
       stakeGeo.translate(0, 0.675, 0);
       const bowlGeo = new THREE.CylinderGeometry(0.24, 0.12, 0.22, 10);
@@ -495,15 +609,24 @@ class FirebendingSystem {
       const baseStoneGeo = new THREE.CylinderGeometry(0.26, 0.34, 0.14, 8);
       baseStoneGeo.translate(0, 0.07, 0);
       const woodStakeMat = new THREE.MeshStandardMaterial({
-        color: 3877406,
-        roughness: 0.88,
-        metalness: 0.06
+        color: 6045996,
+        map: propTex.wood.map,
+        bumpMap: propTex.wood.bumpMap,
+        bumpScale: 0.035,
+        roughnessMap: propTex.wood.roughnessMap,
+        roughness: 1,
+        metalness: 0.04
       });
       const ironBowlMat = new THREE.MeshStandardMaterial({
-        color: 3093565,
-        roughness: 0.42,
+        color: 4409943,
+        bumpMap: propTex.metal.bumpMap,
+        bumpScale: 0.025,
+        roughnessMap: propTex.metal.roughnessMap,
+        roughness: 0.72,
         metalness: 0.72
       });
+      this.woodStakeMat = woodStakeMat;
+      this.ironBowlMat = ironBowlMat;
       this.geometries.push(stakeGeo, bowlGeo, coalGeo, baseStoneGeo);
       this.materials.push(woodStakeMat, ironBowlMat);
       for (let i = 0; i < FIRE_STICK_COORDS.length; i++) {
@@ -687,6 +810,35 @@ class FirebendingSystem {
       e.group.visible = delay <= 0;
     }
   }
+  spawnSmoke(x, y, z, vx = 0, vy = 1.4, vz = 0, baseScale = 0.85, maxOpacity = 0.42, duration = 1.05) {
+    let slot = null;
+    let oldest = this.smokePuffs[0];
+    for (let i = 0; i < this.smokePuffs.length; i++) {
+      const s = this.smokePuffs[i];
+      if (!s.active) {
+        slot = s;
+        break;
+      }
+      if (s.age > oldest.age) oldest = s;
+    }
+    const p = slot ?? oldest;
+    if (!p) return;
+    p.active = true;
+    p.age = 0;
+    p.duration = duration;
+    p.vel.set(
+      vx + (seededRandom() - 0.5) * 0.75,
+      vy + seededRandom() * 0.7,
+      vz + (seededRandom() - 0.5) * 0.75
+    );
+    p.baseScale = baseScale;
+    p.maxOpacity = maxOpacity;
+    p.mat.color.setHex(seededRandom() > 0.4 ? 3880242 : 5392452);
+    p.mat.opacity = maxOpacity;
+    p.sprite.position.set(x, Math.max(0.1, y), z);
+    p.sprite.scale.setScalar(baseScale * 0.5);
+    p.sprite.visible = true;
+  }
   igniteGroundAt(x, z, radius = 0.88) {
     for (let i = 0; i < this.groundFires.length; i++) {
       const gf = this.groundFires[i];
@@ -867,18 +1019,18 @@ class FirebendingSystem {
       w.age = 0;
       w.duration = 0.34 + i * 0.025;
       w.startPos.set(
-        src.x + (Math.random() - 0.5) * 0.35,
-        src.y + (Math.random() - 0.5) * 0.2,
-        src.z + (Math.random() - 0.5) * 0.35
+        src.x + (seededRandom() - 0.5) * 0.35,
+        src.y + (seededRandom() - 0.5) * 0.2,
+        src.z + (seededRandom() - 0.5) * 0.35
       );
       w.endPos.copy(this.absorbSourceTarget);
-      w.arcOffset.set((Math.random() - 0.5) * 0.9, 0.35 + Math.random() * 0.5, (Math.random() - 0.5) * 0.9);
+      w.arcOffset.set((seededRandom() - 0.5) * 0.9, 0.35 + seededRandom() * 0.5, (seededRandom() - 0.5) * 0.9);
       w.group.position.copy(w.startPos);
       w.group.scale.setScalar(0.85);
       w.group.visible = true;
     }
-    this.spawnRing(src.x, src.z, 0, 2.2, 0.42);
-    this.spawnEmbers(src.x, src.y, src.z, 0, 8, 2.6);
+    this.spawnRing(src.x, src.z, 0, 3.4, 0.48);
+    this.spawnEmbers(src.x, src.y, src.z, 0, 14, 3.8);
     const fb = this.acquire("absorbed");
     if (fb) {
       fb.active = true;
@@ -894,7 +1046,7 @@ class FirebendingSystem {
       fb.launched = false;
       fb.spawnFromRig = void 0;
       fb.heading = heading;
-      const spd = 18.8;
+      const spd = 21.5;
       if (aimTarget) {
         const dx = aimTarget.x - gatherX;
         const dy = aimTarget.y - gatherY;
@@ -904,7 +1056,7 @@ class FirebendingSystem {
       } else {
         fb.vel.set(fwdX * spd, 0.2, fwdZ * spd);
       }
-      fb.baseScale = 2.05;
+      fb.baseScale = 2.65;
       fb.spinPhase = 0;
       fb.group.position.copy(fb.hoverPos);
       fb.group.scale.setScalar(0.25);
@@ -913,24 +1065,24 @@ class FirebendingSystem {
     }
     return { triggered: true };
   }
-  spawnStreamPuff(x, y, z, heading, spread = 0.055, charge = 0, combatId = 0, aimSlopeY = 0) {
+  spawnStreamPuff(x, y, z, heading, spread = 0.08, charge = 0, combatId = 0, aimSlopeY = 0) {
     const p = this.acquire("stream");
     if (!p) return;
-    const yaw = heading + (Math.random() - 0.5) * spread;
-    const pitch = aimSlopeY + (Math.random() - 0.44) * 0.07;
-    const speed = (11.4 + Math.random() * 2) * (1 + charge * 0.22);
+    const yaw = heading + (seededRandom() - 0.5) * spread;
+    const pitch = aimSlopeY + (seededRandom() - 0.44) * 0.07;
+    const speed = (15.8 + seededRandom() * 2.8) * (1 + charge * 0.26);
     p.active = true;
     p.combatId = combatId;
     p.charge = charge;
     p.attackType = "hand1";
     p.age = 0;
     p.delay = 0;
-    p.duration = 0.62 + charge * 0.16;
+    p.duration = 0.72 + charge * 0.2;
     p.origin.set(x, y, z);
     p.heading = yaw;
-    p.vel.set(Math.sin(yaw) * speed, pitch * speed + 0.55, Math.cos(yaw) * speed);
-    p.baseScale = (0.88 + Math.random() * 0.42) * (1 + charge * 0.72);
-    p.spinPhase = (Math.random() - 0.5) * 0.55;
+    p.vel.set(Math.sin(yaw) * speed, pitch * speed + 0.65, Math.cos(yaw) * speed);
+    p.baseScale = (1.15 + seededRandom() * 0.48) * (1 + charge * 0.78);
+    p.spinPhase = (seededRandom() - 0.5) * 0.55;
     p.group.position.copy(p.origin);
     p.group.scale.setScalar(p.baseScale);
     p.group.visible = true;
@@ -950,7 +1102,7 @@ class FirebendingSystem {
       this.streamHeading = heading;
       this.streamCharge = c;
       this.streamVolleyId = _nextFireCombatId++;
-      this.spawnRing(charX + fwdX * 0.45, charZ + fwdZ * 0.45, 0.31, 1.8 * sizeScale, 0.56, charY + 0.02);
+      this.spawnRing(charX + fwdX * 0.45, charZ + fwdZ * 0.45, 0.31, 2.8 * sizeScale, 0.56, charY + 0.02);
     } else if (type === "hand2") {
       const count = 6;
       for (let i = 0; i < count; i++) {
@@ -958,9 +1110,9 @@ class FirebendingSystem {
         if (!fb) break;
         const sideSign = i % 2 === 0 ? 1 : -1;
         const slotIndex = Math.floor(i / 2);
-        const sideDist = sideSign * (0.2 + slotIndex * 0.08);
-        const fwdOffset = 0.5 - slotIndex * 0.07;
-        const hoverY = charY + 1.24 + slotIndex * 0.11;
+        const sideDist = sideSign * (0.28 + slotIndex * 0.12);
+        const fwdOffset = 0.55 - slotIndex * 0.08;
+        const hoverY = charY + 1.28 + slotIndex * 0.15;
         const fx = charX + rightX * sideDist + fwdX * fwdOffset;
         const fz = charZ + rightZ * sideDist + fwdZ * fwdOffset;
         const delay = 0.21 + i * 0.048;
@@ -978,56 +1130,56 @@ class FirebendingSystem {
         fb.launched = false;
         fb.spawnFromRig = void 0;
         fb.heading = heading;
-        fb.vel.set(fwdX * 15.2 * speedScale, 0.1, fwdZ * 15.2 * speedScale);
-        fb.baseScale = (0.92 + i % 2 * 0.12) * (1 + c * 0.65);
+        fb.vel.set(fwdX * 17.8 * speedScale, 0.12, fwdZ * 17.8 * speedScale);
+        fb.baseScale = (1.18 + i % 2 * 0.16) * (1 + c * 0.7);
         fb.spinPhase = i * 1.1;
         fb.group.position.copy(fb.hoverPos);
         fb.group.scale.setScalar(0.1);
         fb.group.visible = false;
         if (fb.tailGroup) fb.tailGroup.visible = false;
       }
-      this.spawnRing(charX, charZ, 0.21, 2.2 * (1 + c * 0.35), 0.6, charY + 0.02);
+      this.spawnRing(charX, charZ, 0.21, 3.2 * (1 + c * 0.4), 0.6, charY + 0.02);
     } else if (type === "leg1") {
-      const wallDist = 1.78;
+      const wallDist = 1.95;
       const count = 11;
       const castTime = 0.5;
       this.spawnRing(
         charX + fwdX * wallDist,
         charZ + fwdZ * wallDist,
         castTime,
-        3.6 * (1 + c * 0.3),
+        4.8 * (1 + c * 0.35),
         0.72,
         charY + 0.02
       );
       if (charY < 1.8) {
-        this.igniteGroundAt(charX + fwdX * wallDist, charZ + fwdZ * wallDist, 1.05);
+        this.igniteGroundAt(charX + fwdX * wallDist, charZ + fwdZ * wallDist, 1.35);
       }
       for (let i = 0; i < count; i++) {
         const col = this.acquire("shield");
         if (!col) break;
         const norm = (i - (count - 1) / 2) / ((count - 1) / 2);
-        const lateral = norm * (1.6 + c * 0.45);
-        const curveFwd = wallDist - Math.abs(norm) * 0.45;
+        const lateral = norm * (2.2 + c * 0.6);
+        const curveFwd = wallDist - Math.abs(norm) * 0.55;
         const px = charX + fwdX * curveFwd + rightX * lateral;
         const pz = charZ + fwdZ * curveFwd + rightZ * lateral;
         const centerBias = 1 - Math.abs(norm) * 0.22;
         col.active = true;
         col.combatId = _nextFireCombatId++;
         col.charge = c;
-        col.wallHp = 24 + c * 34;
+        col.wallHp = 28 + c * 36;
         col.attackType = "leg1";
         col.age = 0;
         col.delay = castTime + Math.abs(norm) * 0.06;
-        col.duration = 3.4 + c * 1.2;
+        col.duration = 3.6 + c * 1.2;
         col.origin.set(px, charY, pz);
         col.heading = heading;
-        col.targetHeight = (2.25 + c * 0.85) * centerBias;
-        col.baseScale = 1.15 * (1 + c * 0.28);
+        col.targetHeight = (2.15 + c * 0.85) * centerBias;
+        col.baseScale = 1.45 * (1 + c * 0.32);
         col.spinPhase = i * 0.7;
         col.group.position.set(px, charY, pz);
         col.group.scale.set(1, 0.05, 1);
         col.group.visible = false;
-        this.spawnEmbers(px, charY + 0.35, pz, castTime + 0.04, 2, 1.8);
+        this.spawnEmbers(px, charY + 0.45, pz, castTime + 0.04, 3, 2.4);
       }
     } else if (type === "leg2") {
       const timings = [
@@ -1051,19 +1203,52 @@ class FirebendingSystem {
         fb.launched = false;
         fb.spawnFromRig = cfg.rigBone;
         fb.heading = heading;
-        fb.vel.set(fwdX * 15.6 * speedScale, 0.25, fwdZ * 15.6 * speedScale);
-        fb.baseScale = 1.32 * sizeScale;
+        fb.vel.set(fwdX * 18.4 * speedScale, 0.25, fwdZ * 18.4 * speedScale);
+        fb.baseScale = 1.72 * sizeScale;
         fb.spinPhase = i * 2.1;
         fb.group.position.copy(fb.origin);
         fb.group.scale.setScalar(fb.baseScale);
         fb.group.visible = false;
         if (fb.tailGroup) fb.tailGroup.visible = false;
-        this.spawnRing(charX + fwdX * 0.45, charZ + fwdZ * 0.45, cfg.t, 1.9 * sizeScale, 0.48, charY + 0.02);
+        this.spawnRing(charX + fwdX * 0.45, charZ + fwdZ * 0.45, cfg.t, 3 * sizeScale, 0.52, charY + 0.02);
       }
     }
   }
-  updateRocketHover(active, isFlight, rig, charX, charZ, heading, speedMs, dt) {
+  syncRocketJetsToAnchors(rig) {
+    const downThrust = 1.18 + Math.max(-0.35, Math.min(0.65, this.hoverVy * 0.14));
+    _velDir.set(-this.hoverVx * 0.145, -downThrust, -this.hoverVz * 0.145);
+    if (_velDir.lengthSq() < 1e-5) {
+      _velDir.set(-Math.sin(this.hoverHeading) * 0.25, -1, -Math.cos(this.hoverHeading) * 0.25);
+    }
+    _velDir.normalize();
+    const orientJet = (anchor, jetGroup, velWeight) => {
+      anchor.getWorldPosition(_tmpVec);
+      anchor.getWorldQuaternion(_bootQuat);
+      jetGroup.position.copy(_tmpVec);
+      _bootDir.copy(_localDown).applyQuaternion(_bootQuat);
+      _bootDir.lerp(_velDir, velWeight);
+      if (_bootDir.y > -0.14 && !this.hoverIsFlight) {
+        _bootDir.y = -0.14;
+      }
+      if (_bootDir.lengthSq() < 1e-5) _bootDir.copy(_velDir);
+      _bootDir.normalize();
+      if (_bootDir.y > 0.996) {
+        _bootDir.set(_velDir.x, 0.95, _velDir.z).normalize();
+      }
+      jetGroup.quaternion.setFromUnitVectors(_localDown, _bootDir);
+    };
+    if (this.hoverBlend >= 0.02) {
+      orientJet(rig.leftBootAnchor, this.leftJetGroup, this.hoverIsFlight ? 0.36 : 0.28);
+      orientJet(rig.rightBootAnchor, this.rightJetGroup, this.hoverIsFlight ? 0.36 : 0.28);
+    }
+    if (this.flightJetBlend > 0.03) {
+      orientJet(rig.leftHandAnchor, this.leftHandJetGroup, 0.48);
+      orientJet(rig.rightHandAnchor, this.rightHandJetGroup, 0.48);
+    }
+  }
+  updateRocketHover(active, isFlight, rig, charX, charZ, heading, speedMs, dt, charVy = 0) {
     if (active && !this.wasHovering) {
+      this.hoverIgnitePending = isFlight ? 1 : 0.72;
       this.spawnRing(charX, charZ, 0, isFlight ? 3 : 2.4, 0.48);
       this.spawnEmbers(charX, 0.15, charZ, 0, isFlight ? 16 : 12, 2.8);
     }
@@ -1071,23 +1256,39 @@ class FirebendingSystem {
     const target = active ? 1 : 0;
     this.hoverBlend = THREE.MathUtils.damp(this.hoverBlend, target, active ? 9 : 11, dt);
     this.flightJetBlend = THREE.MathUtils.damp(this.flightJetBlend, active && isFlight ? 1 : 0, 9, dt);
+    this.hoverHeading = heading;
+    this.hoverIsFlight = isFlight;
     if (this.hoverBlend < 0.02) {
       this.leftJetGroup.visible = false;
       this.rightJetGroup.visible = false;
       this.leftHandJetGroup.visible = false;
       this.rightHandJetGroup.visible = false;
+      this.hasHoverPrevPos = false;
+      this.hoverVx = 0;
+      this.hoverVy = 0;
+      this.hoverVz = 0;
       return 0;
     }
+    if (this.hasHoverPrevPos && dt > 1e-4) {
+      const instVx = THREE.MathUtils.clamp((charX - this.hoverPrevCharX) / dt, -14, 14);
+      const instVz = THREE.MathUtils.clamp((charZ - this.hoverPrevCharZ) / dt, -14, 14);
+      this.hoverVx = THREE.MathUtils.damp(this.hoverVx, instVx, 12, dt);
+      this.hoverVz = THREE.MathUtils.damp(this.hoverVz, instVz, 12, dt);
+    } else {
+      this.hoverVx = Math.sin(heading) * speedMs;
+      this.hoverVz = Math.cos(heading) * speedMs;
+      this.hasHoverPrevPos = true;
+    }
+    this.hoverPrevCharX = charX;
+    this.hoverPrevCharZ = charZ;
+    this.hoverVy = THREE.MathUtils.damp(this.hoverVy, charVy, 12, dt);
     this.hoverPhase += dt * (4 + speedMs * 0.6);
     const bob = Math.sin(this.hoverPhase * 0.75) * 0.038 * this.hoverBlend;
     const hoverLift = active && !isFlight ? this.hoverBlend * 0.66 + bob : 0;
-    rig.leftBootAnchor.getWorldPosition(_tmpVec);
-    rig.rightBootAnchor.getWorldPosition(_tmpVec2);
     const speedRatio = Math.min(1, speedMs / 8);
     const flickerL = 0.88 + Math.sin(this.hoverPhase * 8.1) * 0.16;
     const flickerR = 0.88 + Math.cos(this.hoverPhase * 7.6) * 0.16;
     const jetLen = (0.85 + speedRatio * 0.55 + this.flightJetBlend * 0.35) * this.hoverBlend;
-    const pitchTilt = -(speedRatio * (isFlight ? 0.78 : 0.45));
     this.leftJetUniforms.uTime.value = this.globalTime;
     this.rightJetUniforms.uTime.value = this.globalTime + 0.45;
     this.leftJetUniforms.uOpacity.value = 0.92 * this.hoverBlend;
@@ -1095,16 +1296,10 @@ class FirebendingSystem {
     this.leftNozzleMat.opacity = 0.85 * this.hoverBlend;
     this.rightNozzleMat.opacity = 0.85 * this.hoverBlend;
     this.leftJetGroup.visible = true;
-    this.leftJetGroup.position.copy(_tmpVec);
-    this.leftJetGroup.rotation.set(pitchTilt, heading, 0, "YXZ");
     this.leftJetGroup.scale.set(this.hoverBlend, jetLen * flickerL, this.hoverBlend);
     this.rightJetGroup.visible = true;
-    this.rightJetGroup.position.copy(_tmpVec2);
-    this.rightJetGroup.rotation.set(pitchTilt, heading, 0, "YXZ");
     this.rightJetGroup.scale.set(this.hoverBlend, jetLen * flickerR, this.hoverBlend);
     if (this.flightJetBlend > 0.03) {
-      rig.leftHandAnchor.getWorldPosition(_tmpVec);
-      rig.rightHandAnchor.getWorldPosition(_tmpVec2);
       const handJetLen = (0.62 + speedRatio * 0.48) * this.flightJetBlend;
       const handScale = 0.68 * this.flightJetBlend;
       this.leftHandJetUniforms.uTime.value = this.globalTime + 0.25;
@@ -1112,22 +1307,21 @@ class FirebendingSystem {
       this.leftHandJetUniforms.uOpacity.value = 0.88 * this.flightJetBlend;
       this.rightHandJetUniforms.uOpacity.value = 0.88 * this.flightJetBlend;
       this.leftHandJetGroup.visible = true;
-      this.leftHandJetGroup.position.copy(_tmpVec);
-      this.leftHandJetGroup.rotation.set(pitchTilt - 0.15, heading, 0, "YXZ");
       this.leftHandJetGroup.scale.set(handScale, handJetLen * flickerL, handScale);
       this.rightHandJetGroup.visible = true;
-      this.rightHandJetGroup.position.copy(_tmpVec2);
-      this.rightHandJetGroup.rotation.set(pitchTilt - 0.15, heading, 0, "YXZ");
       this.rightHandJetGroup.scale.set(handScale, handJetLen * flickerR, handScale);
     } else {
       this.leftHandJetGroup.visible = false;
       this.rightHandJetGroup.visible = false;
     }
+    this.syncRocketJetsToAnchors(rig);
     if (active) {
       this.hoverEmberTimer += dt * (1 + speedRatio * 1.6);
       if (this.hoverEmberTimer >= 0.075) {
         this.hoverEmberTimer = 0;
-        const side = Math.random() > 0.5 ? _tmpVec : _tmpVec2;
+        rig.leftBootAnchor.getWorldPosition(_tmpVec);
+        rig.rightBootAnchor.getWorldPosition(_tmpVec2);
+        const side = seededRandom() > 0.5 ? _tmpVec : _tmpVec2;
         this.spawnEmbers(side.x, Math.max(0.08, side.y - 0.12), side.z, 0, 2, 1.5);
       }
       if (!isFlight) {
@@ -1172,11 +1366,11 @@ class FirebendingSystem {
       gf.flameUniforms.uTime.value = this.globalTime;
       gf.flameUniforms.uOpacity.value = 0.82 * fadeIn * fadeOut;
       gf.charMat.opacity = 0.72 * fadeIn * fadeOut;
-      if (Math.random() < dt * 2.2) {
+      if (seededRandom() < dt * 2.2) {
         this.spawnEmbers(
-          gf.pos.x + (Math.random() - 0.5) * 0.6,
+          gf.pos.x + (seededRandom() - 0.5) * 0.6,
           0.16,
-          gf.pos.z + (Math.random() - 0.5) * 0.6,
+          gf.pos.z + (seededRandom() - 0.5) * 0.6,
           0,
           1,
           1.2
@@ -1204,25 +1398,14 @@ class FirebendingSystem {
         w.group.visible = false;
       }
     }
-    if (this.hoverBlend >= 0.02) {
-      rig.leftBootAnchor.getWorldPosition(_tmpVec);
-      rig.rightBootAnchor.getWorldPosition(_tmpVec2);
-      this.leftJetGroup.position.copy(_tmpVec);
-      this.rightJetGroup.position.copy(_tmpVec2);
-    }
-    if (this.flightJetBlend >= 0.03) {
-      rig.leftHandAnchor.getWorldPosition(_tmpVec);
-      rig.rightHandAnchor.getWorldPosition(_tmpVec2);
-      this.leftHandJetGroup.position.copy(_tmpVec);
-      this.rightHandJetGroup.position.copy(_tmpVec2);
-    }
+    this.syncRocketJetsToAnchors(rig);
     if (this.streamActive) {
       this.streamElapsed += dt;
       this.streamHeading = heading;
       if (this.streamElapsed >= 0.31 && this.streamElapsed <= 1.36) {
         this.streamEmitAccum += dt;
-        while (this.streamEmitAccum >= 0.03) {
-          this.streamEmitAccum -= 0.03;
+        while (this.streamEmitAccum >= 0.022) {
+          this.streamEmitAccum -= 0.022;
           this.streamHandToggle = !this.streamHandToggle;
           if (this.streamHandToggle) {
             rig.rightHandAnchor.getWorldPosition(_tmpVec);
@@ -1245,13 +1428,13 @@ class FirebendingSystem {
             _tmpVec.y,
             _tmpVec.z,
             puffHeading,
-            0.055,
+            0.08,
             this.streamCharge,
             this.streamVolleyId,
             slopeY
           );
-          if (Math.random() > 0.45) {
-            this.spawnEmbers(_tmpVec.x, _tmpVec.y, _tmpVec.z, 0, 1, 2);
+          if (seededRandom() > 0.3) {
+            this.spawnEmbers(_tmpVec.x, _tmpVec.y, _tmpVec.z, 0, 1, 2.8);
           }
         }
       }
@@ -1271,23 +1454,39 @@ class FirebendingSystem {
       const t = it.age - it.delay;
       if (it.kind === "stream") {
         const p = Math.min(1, t / it.duration);
+        const curlAngle = t * 14 + it.spinPhase * 9;
+        it.vel.x += Math.cos(curlAngle) * 3.4 * dt;
+        it.vel.z += Math.sin(curlAngle) * 3.4 * dt;
+        it.vel.y += (2.4 + p * 4.4) * dt;
+        it.vel.multiplyScalar(Math.max(0.28, 1 - (0.78 + p * 0.65) * dt));
         it.group.position.addScaledVector(it.vel, dt);
-        it.vel.multiplyScalar(Math.max(0.25, 1 - 1.25 * dt));
-        it.vel.y += 2.6 * dt;
-        if (p > 0.65 && it.group.position.y < 1 && Math.random() < 0.08) {
-          this.igniteGroundAt(it.group.position.x, it.group.position.z, 0.78);
+        if (p > 0.48 && seededRandom() < dt * 7.5) {
+          this.spawnSmoke(
+            it.group.position.x,
+            it.group.position.y + 0.25,
+            it.group.position.z,
+            it.vel.x * 0.14,
+            1.45,
+            it.vel.z * 0.14,
+            it.baseScale * 0.78,
+            0.36,
+            0.85
+          );
+        }
+        if (p > 0.58 && it.group.position.y < 1.15 && seededRandom() < 0.11) {
+          this.igniteGroundAt(it.group.position.x, it.group.position.z, 0.96);
         }
         it.billboardMesh.quaternion.copy(cameraQuat);
-        it.billboardMesh.rotateZ(it.spinPhase * (0.4 + p * 0.9));
-        const grow = it.baseScale * (0.7 + p * 1.95);
-        it.group.scale.set(grow, grow * (1.05 + p * 0.4), grow);
+        it.billboardMesh.rotateZ(it.spinPhase * (0.45 + p * 1.15) + Math.sin(t * 9) * 0.14);
+        const grow = it.baseScale * (0.95 + p * 2.35);
+        it.group.scale.set(grow * (1 + p * 0.18), grow * (1.1 + p * 0.52), grow);
         if (it.flameUniforms) {
           it.flameUniforms.uTime.value = this.globalTime;
           it.flameUniforms.uOpacity.value = Math.max(
             0,
-            0.78 * Math.min(1, p * 6) * Math.pow(1 - p, 1.35)
+            0.92 * Math.min(1, p * 7.5) * Math.pow(1 - p, 1.2)
           );
-          it.flameUniforms.uCoreHeat.value = Math.max(0.15, 1.25 * (1 - p * 0.85));
+          it.flameUniforms.uCoreHeat.value = Math.max(0.18, 1.42 * (1 - p * 0.82));
         }
         if (p >= 1) {
           it.active = false;
@@ -1331,10 +1530,38 @@ class FirebendingSystem {
                 it.vel.copy(_dirVec);
               }
             }
+            this.pendingFireLaunches.push({
+              charge: it.charge,
+              kind: it.kind,
+              attackType: it.attackType,
+              x: it.group.position.x,
+              y: it.group.position.y,
+              z: it.group.position.z,
+              vx: it.vel.x,
+              vy: it.vel.y,
+              vz: it.vel.z
+            });
             this.spawnEmbers(it.group.position.x, it.group.position.y, it.group.position.z, 0, 8, 2.8);
           }
+          it.vel.y += (it.kind === "absorbed" ? 0.55 : 0.85) * dt;
           it.group.position.addScaledVector(it.vel, dt);
           it.billboardMesh.quaternion.copy(cameraQuat);
+          if (seededRandom() < dt * (it.kind === "absorbed" ? 22 : 12)) {
+            this.spawnSmoke(
+              it.group.position.x,
+              it.group.position.y + 0.1,
+              it.group.position.z,
+              it.vel.x * 0.08,
+              1.35,
+              it.vel.z * 0.08,
+              it.baseScale * 0.62,
+              0.38,
+              0.92
+            );
+          }
+          if (seededRandom() < dt * 16) {
+            this.spawnEmbers(it.group.position.x, it.group.position.y, it.group.position.z, 0, 1, 1.8);
+          }
           if (it.tailGroup) {
             it.tailGroup.visible = true;
             _dirVec.copy(it.vel).normalize();
@@ -1351,6 +1578,7 @@ class FirebendingSystem {
             it.group.visible = false;
             this.spawnRing(it.group.position.x, it.group.position.z, 0, it.kind === "absorbed" ? 3.2 : 1.9, 0.46);
             this.spawnEmbers(it.group.position.x, 0.2, it.group.position.z, 0, 10, 3);
+            this.spawnSmoke(it.group.position.x, 0.35, it.group.position.z, 0, 2.1, 0, it.baseScale * 1.15, 0.52, 1.25);
             continue;
           }
           const fade = t > it.duration - 0.35 ? Math.max(0.05, (it.duration - t) / 0.35) : 1;
@@ -1426,6 +1654,23 @@ class FirebendingSystem {
         }
       }
     }
+    for (let i = 0; i < this.smokePuffs.length; i++) {
+      const s = this.smokePuffs[i];
+      if (!s.active) continue;
+      s.age += dt;
+      const p = Math.min(1, s.age / s.duration);
+      s.vel.x += Math.sin(this.globalTime * 4.2 + s.seed) * 0.65 * dt;
+      s.vel.z += Math.cos(this.globalTime * 3.8 + s.seed) * 0.65 * dt;
+      s.vel.multiplyScalar(Math.max(0.25, 1 - 1.15 * dt));
+      s.vel.y += 1.45 * dt;
+      s.sprite.position.addScaledVector(s.vel, dt);
+      s.sprite.scale.setScalar(s.baseScale * (0.65 + p * 2.15));
+      s.mat.opacity = s.maxOpacity * Math.sin(p * Math.PI * 0.85) * (1 - p);
+      if (p >= 1) {
+        s.active = false;
+        s.sprite.visible = false;
+      }
+    }
     for (let i = 0; i < this.rings.length; i++) {
       const ring = this.rings[i];
       if (!ring.active) continue;
@@ -1457,11 +1702,11 @@ class FirebendingSystem {
           attackType: "hand2",
           pos: it.group.position.clone(),
           vel: it.vel.clone(),
-          radius: 0.72,
-          damage: 28,
-          knockback: 13,
-          launchVy: 5,
-          strength: 36,
+          radius: 1.15,
+          damage: 32,
+          knockback: 14.5,
+          launchVy: 5.8,
+          strength: 42,
           causesKnockdown: true
         });
       } else if (it.kind === "fireball") {
@@ -1473,12 +1718,12 @@ class FirebendingSystem {
           attackType: it.attackType,
           pos: it.group.position.clone(),
           vel: it.vel.clone(),
-          radius: (isBig ? 0.46 : 0.34) * (1 + it.charge * 0.55),
-          damage: (isBig ? 14 : 6.2) * (1 + it.charge * 1.1),
-          knockback: (isBig ? 9.2 : 4.2) * (1 + it.charge * 0.85),
-          launchVy: isBig ? 3.5 + it.charge * 3.4 : it.charge > 0.6 ? 2.2 : 0.5,
-          strength: (isBig ? 22 : 11) * (1 + it.charge * 1.15),
-          causesKnockdown: isBig ? it.charge > 0.35 : it.charge > 0.72
+          radius: (isBig ? 0.72 : 0.54) * (1 + it.charge * 0.6),
+          damage: (isBig ? 15 : 6.8) * (1 + it.charge * 1.1),
+          knockback: (isBig ? 10.2 : 4.8) * (1 + it.charge * 0.85),
+          launchVy: isBig ? 4 + it.charge * 3.6 : it.charge > 0.6 ? 2.5 : 0.6,
+          strength: (isBig ? 25 : 13) * (1 + it.charge * 1.15),
+          causesKnockdown: isBig ? it.charge > 0.3 : it.charge > 0.68
         });
       } else if (it.kind === "stream") {
         out.push({
@@ -1487,12 +1732,12 @@ class FirebendingSystem {
           attackType: "hand1",
           pos: it.group.position.clone(),
           vel: it.vel.clone(),
-          radius: 0.42 * (1 + it.charge * 0.6),
-          damage: 14 * (1 + it.charge * 1.05),
-          knockback: 6.4 * (1 + it.charge * 0.75),
-          launchVy: 1.6 + it.charge * 2.4,
-          strength: 18 * (1 + it.charge * 1.1),
-          causesKnockdown: it.charge > 0.58
+          radius: 0.64 * (1 + it.charge * 0.62),
+          damage: 15 * (1 + it.charge * 1.05),
+          knockback: 7.2 * (1 + it.charge * 0.75),
+          launchVy: 2 + it.charge * 2.6,
+          strength: 20 * (1 + it.charge * 1.1),
+          causesKnockdown: it.charge > 0.55
         });
       }
     }
@@ -1507,30 +1752,65 @@ class FirebendingSystem {
         kind: "fire_wall",
         pos: it.group.position.clone(),
         heading: it.heading,
-        radius: 0.44 * (1 + it.charge * 0.28),
-        height: it.targetHeight,
+        radius: 0.62 * (1 + it.charge * 0.32),
+        height: it.targetHeight * 1.6,
         hp: it.wallHp
       });
     }
   }
   consumeOffense(id) {
+    let emitted = false;
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
       if (!it.active || it.combatId !== id) continue;
+      if (!emitted) {
+        emitted = true;
+        const imp = it.kind === "absorbed" ? 1.15 : it.attackType === "leg2" ? 0.92 + it.charge * 0.2 : 0.65 + it.charge * 0.3;
+        this.pendingFireImpacts.push({
+          intensity: imp,
+          isSteam: false,
+          x: it.group.position.x,
+          y: it.group.position.y,
+          z: it.group.position.z,
+          vx: it.vel.x,
+          vy: it.vel.y,
+          vz: it.vel.z,
+          hasPos: true
+        });
+      }
       if (it.group.position.y < 2.2) {
         this.igniteGroundAt(
           it.group.position.x,
           it.group.position.z,
-          it.kind === "absorbed" ? 1.25 : 0.84
+          it.kind === "absorbed" ? 1.55 : 1.05
         );
       }
+      this.spawnRing(
+        it.group.position.x,
+        it.group.position.z,
+        0,
+        it.kind === "absorbed" ? 4.4 : 2.5,
+        0.44,
+        Math.max(0.03, it.group.position.y)
+      );
       this.spawnEmbers(
         it.group.position.x,
         Math.max(0.2, it.group.position.y),
         it.group.position.z,
         0,
-        it.kind === "absorbed" ? 12 : 5,
-        2.6
+        it.kind === "absorbed" ? 18 : 9,
+        it.kind === "absorbed" ? 4.2 : 3.2
+      );
+      this.spawnSmoke(
+        it.group.position.x,
+        Math.max(0.25, it.group.position.y),
+        it.group.position.z,
+        0,
+        2.2,
+        0,
+        it.kind === "absorbed" ? 1.8 : 1.05,
+        0.55,
+        1.25
       );
       it.active = false;
       it.group.visible = false;
@@ -1551,17 +1831,139 @@ class FirebendingSystem {
       if (!it.active || it.kind !== "shield" || it.combatId !== id) continue;
       it.wallHp -= dmg;
       this.spawnEmbers(it.group.position.x, 0.8, it.group.position.z, 0, 3, 2);
+      if (dmg >= 10) {
+        this.pendingFireImpacts.push({
+          intensity: Math.min(0.85, 0.45 + dmg / 65),
+          isSteam: false,
+          x: it.group.position.x,
+          y: 0.9,
+          z: it.group.position.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          hasPos: true
+        });
+      }
       if (it.wallHp <= 0) {
+        it.active = false;
+        it.group.visible = false;
+        let anyLeft = false;
+        for (let k = 0; k < this.items.length; k++) {
+          const other = this.items[k];
+          if (other.active && other.kind === "shield" && other.wallHp > 0) {
+            anyLeft = true;
+            break;
+          }
+        }
+        if (!anyLeft) {
+          this.shieldBrokenPending = true;
+        }
+      }
+    }
+  }
+  notifyFireImpact(intensity, isSteam = false, x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, hasPos = false) {
+    this.pendingFireImpacts.push({
+      intensity: Math.max(0.3, Math.min(1.25, intensity)),
+      isSteam,
+      x,
+      y,
+      z,
+      vx,
+      vy,
+      vz,
+      hasPos
+    });
+  }
+  consumeFireImpact() {
+    if (this.pendingFireImpacts.length === 0) return null;
+    return this.pendingFireImpacts.shift() ?? null;
+  }
+  consumeFireLaunch() {
+    if (this.pendingFireLaunches.length === 0) return null;
+    return this.pendingFireLaunches.shift() ?? null;
+  }
+  consumeHoverIgnite() {
+    const val = this.hoverIgnitePending;
+    this.hoverIgnitePending = 0;
+    return val;
+  }
+  consumeShieldBroken() {
+    if (!this.shieldBrokenPending) return false;
+    this.shieldBrokenPending = false;
+    return true;
+  }
+  isStreamActive() {
+    return this.streamActive;
+  }
+  isShieldActive() {
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.active && it.kind === "shield" && it.wallHp > 0) return true;
+    }
+    return false;
+  }
+  isBarragePreLaunchActive() {
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.active && it.kind === "fireball" && it.attackType === "hand2" && !it.launched) return true;
+    }
+    return false;
+  }
+  isKickWaveActive() {
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.active && it.kind === "fireball" && it.attackType === "leg2" && !it.launched) return true;
+    }
+    return false;
+  }
+  isSpecialPreLaunchActive() {
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (it.active && it.kind === "absorbed" && !it.launched) return true;
+    }
+    return false;
+  }
+  isPreLaunchActive() {
+    if (this.streamActive && this.streamElapsed < 0.31) return true;
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (!it.active) continue;
+      if ((it.kind === "fireball" || it.kind === "absorbed") && !it.launched) return true;
+      if (it.kind === "shield" && it.age < it.delay) return true;
+    }
+    return false;
+  }
+  interruptPreLaunch() {
+    if (this.streamActive && this.streamElapsed < 0.31) {
+      this.streamActive = false;
+    }
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
+      if (!it.active) continue;
+      if ((it.kind === "fireball" || it.kind === "absorbed") && !it.launched) {
+        it.active = false;
+        it.group.visible = false;
+      } else if (it.kind === "shield" && it.age < it.delay) {
         it.active = false;
         it.group.visible = false;
       }
     }
+  }
+  getHoverBlend() {
+    return this.hoverBlend;
+  }
+  getFlightJetBlend() {
+    return this.flightJetBlend;
   }
   clearAll() {
     this.streamActive = false;
     for (let i = 0; i < this.items.length; i++) {
       this.items[i].active = false;
       this.items[i].group.visible = false;
+    }
+    for (let i = 0; i < this.smokePuffs.length; i++) {
+      this.smokePuffs[i].active = false;
+      this.smokePuffs[i].sprite.visible = false;
     }
     for (let i = 0; i < this.groundFires.length; i++) {
       this.groundFires[i].active = false;
@@ -1582,10 +1984,53 @@ class FirebendingSystem {
     this.hoverBlend = 0;
     this.flightJetBlend = 0;
     this.wasHovering = false;
+    this.pendingFireLaunches.length = 0;
+    this.pendingFireImpacts.length = 0;
+    this.hoverIgnitePending = 0;
+    this.shieldBrokenPending = false;
+  }
+  applyPropHarmony() {
+    if (!this.hasArenaProps) return;
+    const theme = this.activeTheme;
+    if (theme === "earth") {
+      this.woodStakeMat?.color.setHex(7690555);
+      this.ironBowlMat?.color.setHex(6575172);
+    } else if (theme === "fire") {
+      this.woodStakeMat?.color.setHex(4469556);
+      this.ironBowlMat?.color.setHex(8928806);
+    } else if (theme === "air") {
+      this.woodStakeMat?.color.setHex(10726582);
+      this.ironBowlMat?.color.setHex(13937238);
+    } else if (theme === "water") {
+      this.woodStakeMat?.color.setHex(5993096);
+      this.ironBowlMat?.color.setHex(9876427);
+    } else {
+      this.woodStakeMat?.color.setHex(6045996);
+      this.ironBowlMat?.color.setHex(4409943);
+    }
+    this.woodStakeMat?.color.multiply(this.activePropTint);
+    this.ironBowlMat?.color.multiply(this.activePropTint);
+    if (this.woodStakeMat) {
+      this.woodStakeMat.roughness = THREE.MathUtils.lerp(0.88, 0.5, this.activeWetness);
+    }
+    if (this.ironBowlMat) {
+      this.ironBowlMat.roughness = THREE.MathUtils.lerp(0.42, 0.24, this.activeWetness);
+    }
+  }
+  setArenaTheme(theme) {
+    this.activeTheme = theme;
+    this.applyPropHarmony();
+  }
+  setAtmosphereLook(propTint, wetness) {
+    this.activePropTint.copy(propTint);
+    this.activeWetness = wetness;
+    this.applyPropHarmony();
   }
   dispose() {
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
+    this.textures.forEach((t) => t.dispose());
+    this.propTex?.dispose();
   }
 }
 export {

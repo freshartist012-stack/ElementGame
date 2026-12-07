@@ -2,6 +2,7 @@ var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 import * as THREE from "../../vendor/three.js";
+import { seededRandom } from "../utils/rng.js";
 function getElementAccentHex(element) {
   if (element === "fire") return 16347926;
   if (element === "air") return 8246268;
@@ -40,7 +41,8 @@ function createFighterCombatState() {
     hitIds: /* @__PURE__ */ new Set(),
     grazedIds: /* @__PURE__ */ new Set(),
     redirectedIds: /* @__PURE__ */ new Set(),
-    ko: false
+    ko: false,
+    reactionKipUp: false
   };
 }
 function resetFighterCombatState(s) {
@@ -62,57 +64,92 @@ function resetFighterCombatState(s) {
   s.grazedIds.clear();
   s.redirectedIds.clear();
   s.ko = false;
+  s.reactionKipUp = false;
 }
 const _burstNormal = new THREE.Vector3();
 const _burstForward = new THREE.Vector3(0, 0, 1);
 const _burstUp = new THREE.Vector3(0, 1, 0);
+const _sparkDir = new THREE.Vector3();
+function createVfxCloudTexture() {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, size, size);
+  const lobes = [
+    { x: 64, y: 64, r: 50, a: 0.48 },
+    { x: 46, y: 56, r: 34, a: 0.36 },
+    { x: 82, y: 58, r: 32, a: 0.34 },
+    { x: 54, y: 78, r: 34, a: 0.3 },
+    { x: 76, y: 76, r: 30, a: 0.28 }
+  ];
+  for (const l of lobes) {
+    const grad = ctx.createRadialGradient(l.x, l.y, 2, l.x, l.y, l.r);
+    grad.addColorStop(0, `rgba(248, 251, 255, ${l.a})`);
+    grad.addColorStop(0.55, `rgba(220, 232, 242, ${l.a * 0.45})`);
+    grad.addColorStop(1, "rgba(205, 220, 232, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(l.x, l.y, l.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 class CombatVfxSystem {
-  constructor(isSoftwareGl) {
+  constructor(_isSoftwareGl) {
     __publicField(this, "group", new THREE.Group());
     __publicField(this, "geometries", []);
     __publicField(this, "materials", []);
+    __publicField(this, "textures", []);
     __publicField(this, "steamPuffs", []);
     __publicField(this, "shockRings", []);
     __publicField(this, "sparks", []);
     __publicField(this, "limbTrails", []);
     __publicField(this, "strikeBursts", []);
-    __publicField(this, "playerAura");
-    __publicField(this, "enemyAura");
-    __publicField(this, "enemy2Aura");
+    __publicField(this, "blastFlashes", []);
+    __publicField(this, "auras", []);
     __publicField(this, "vfxDensity", 1);
-    const steamGeo = new THREE.DodecahedronGeometry(0.28, isSoftwareGl ? 0 : 1);
-    const ringGeo = new THREE.RingGeometry(0.32, 0.5, 28);
+    const cloudTex = createVfxCloudTexture();
+    this.textures.push(cloudTex);
+    const ringGeo = new THREE.RingGeometry(0.42, 0.74, 32);
     ringGeo.rotateX(-Math.PI / 2);
-    const sparkGeo = new THREE.OctahedronGeometry(0.065, 0);
-    const trailGeo = new THREE.SphereGeometry(0.095, 10, 8);
-    const burstGeo = new THREE.RingGeometry(0.14, 0.44, 24);
-    this.geometries.push(steamGeo, ringGeo, sparkGeo, trailGeo, burstGeo);
-    for (let i = 0; i < 32; i++) {
-      const mat = new THREE.MeshBasicMaterial({
+    const sparkGeo = new THREE.OctahedronGeometry(0.115, 0);
+    const trailGeo = new THREE.SphereGeometry(0.16, 10, 8);
+    const burstGeo = new THREE.RingGeometry(0.2, 0.68, 28);
+    const blastFlashGeo = new THREE.SphereGeometry(0.55, 14, 10);
+    this.geometries.push(ringGeo, sparkGeo, trailGeo, burstGeo, blastFlashGeo);
+    for (let i = 0; i < 36; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: cloudTex,
         color: 15134709,
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.72,
         depthWrite: false
       });
       this.materials.push(mat);
-      const mesh = new THREE.Mesh(steamGeo, mat);
-      mesh.visible = false;
-      this.group.add(mesh);
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.group.add(sprite);
       this.steamPuffs.push({
-        mesh,
+        sprite,
         mat,
         active: false,
         age: 0,
         duration: 1,
         vel: new THREE.Vector3(),
-        baseScale: 1
+        baseScale: 1,
+        spin: (i % 2 === 0 ? 1 : -1) * (0.6 + i % 4 * 0.25)
       });
     }
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 24; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 16777215,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.85,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending
@@ -126,15 +163,15 @@ class CombatVfxSystem {
         mat,
         active: false,
         age: 0,
-        duration: 0.45,
-        maxScale: 2.2
+        duration: 0.48,
+        maxScale: 2.6
       });
     }
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < 64; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 16765066,
         transparent: true,
-        opacity: 0.92,
+        opacity: 0.95,
         depthWrite: false,
         blending: THREE.AdditiveBlending
       });
@@ -147,16 +184,16 @@ class CombatVfxSystem {
         mat,
         active: false,
         age: 0,
-        duration: 0.42,
+        duration: 0.48,
         vel: new THREE.Vector3(),
         baseScale: 1
       });
     }
-    for (let i = 0; i < 28; i++) {
+    for (let i = 0; i < 36; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 16777215,
         transparent: true,
-        opacity: 0.45,
+        opacity: 0.62,
         depthWrite: false,
         blending: THREE.AdditiveBlending
       });
@@ -169,15 +206,15 @@ class CombatVfxSystem {
         mat,
         active: false,
         age: 0,
-        duration: 0.16,
+        duration: 0.18,
         baseScale: 1
       });
     }
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 16; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: 16777215,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.94,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending
@@ -191,23 +228,48 @@ class CombatVfxSystem {
         mat,
         active: false,
         age: 0,
-        duration: 0.24,
-        maxScale: 1.5
+        duration: 0.28,
+        maxScale: 1.8
       });
     }
-    this.playerAura = this.createAura(3718648);
-    this.enemyAura = this.createAura(16281969);
-    this.enemy2Aura = this.createAura(16498468);
+    for (let i = 0; i < 16; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 16777215,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false
+      });
+      this.materials.push(mat);
+      const mesh = new THREE.Mesh(blastFlashGeo, mat);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.blastFlashes.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        duration: 0.26,
+        maxScale: 2.2
+      });
+    }
+    this.auras = [
+      this.createAura(3718648),
+      this.createAura(16281969),
+      this.createAura(16498468),
+      this.createAura(16281969)
+    ];
   }
   setDensity(density) {
     this.vfxDensity = THREE.MathUtils.clamp(density, 0.35, 1);
   }
   createAura(teamHex) {
     const auraGroup = new THREE.Group();
-    const ringGeo = new THREE.TorusGeometry(0.64, 0.035, 8, 32);
+    const ringGeo = new THREE.TorusGeometry(0.84, 0.055, 8, 32);
     ringGeo.rotateX(Math.PI / 2);
-    const coreGeo = new THREE.CylinderGeometry(0.46, 0.62, 1.85, 20, 1, true);
-    coreGeo.translate(0, 0.92, 0);
+    const coreGeo = new THREE.CylinderGeometry(0.58, 0.82, 2.25, 20, 1, true);
+    coreGeo.translate(0, 1.1, 0);
     const teamGeo = new THREE.RingGeometry(0.48, 0.56, 32);
     teamGeo.rotateX(-Math.PI / 2);
     this.geometries.push(ringGeo, coreGeo, teamGeo);
@@ -267,18 +329,18 @@ class CombatVfxSystem {
         if (s.age > oldest.age) oldest = s;
       }
       const p = slot ?? oldest;
-      const a = i / scaledCount * Math.PI * 2 + Math.random() * 0.6;
-      const spd = (0.85 + Math.random() * 1.45) * scaleMul;
+      const a = i / scaledCount * Math.PI * 2 + seededRandom() * 0.6;
+      const spd = (0.85 + seededRandom() * 1.45) * scaleMul;
       p.active = true;
       p.age = 0;
-      p.duration = 0.85 + Math.random() * 0.45;
-      p.vel.set(Math.cos(a) * spd, 1.85 + Math.random() * 1.5, Math.sin(a) * spd);
-      p.baseScale = (0.85 + Math.random() * 0.55) * scaleMul;
+      p.duration = 0.85 + seededRandom() * 0.45;
+      p.vel.set(Math.cos(a) * spd, 1.85 + seededRandom() * 1.5, Math.sin(a) * spd);
+      p.baseScale = (1.15 + seededRandom() * 0.65) * scaleMul;
       p.mat.color.setHex(i % 2 === 0 ? 15857145 : 13358561);
-      p.mesh.position.set(x + Math.cos(a) * 0.14, Math.max(0.15, y), z + Math.sin(a) * 0.14);
-      p.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-      p.mesh.scale.setScalar(p.baseScale * 0.45);
-      p.mesh.visible = true;
+      p.mat.rotation = seededRandom() * Math.PI * 2;
+      p.sprite.position.set(x + Math.cos(a) * 0.14, Math.max(0.15, y), z + Math.sin(a) * 0.14);
+      p.sprite.scale.setScalar(p.baseScale * 0.45);
+      p.sprite.visible = true;
     }
   }
   spawnShockRing(x, y, z, colorHex, maxScale = 2.4) {
@@ -310,14 +372,14 @@ class CombatVfxSystem {
         }
       }
       if (!slot) slot = this.sparks[0];
-      const theta = Math.random() * Math.PI * 2;
-      const vy = 1.4 + Math.random() * 3.4;
-      const spd = speed * (0.55 + Math.random() * 0.65);
+      const theta = seededRandom() * Math.PI * 2;
+      const vy = 1.4 + seededRandom() * 3.4;
+      const spd = speed * (0.55 + seededRandom() * 0.65);
       slot.active = true;
       slot.age = 0;
-      slot.duration = 0.34 + Math.random() * 0.18;
+      slot.duration = 0.34 + seededRandom() * 0.18;
       slot.vel.set(Math.cos(theta) * spd, vy, Math.sin(theta) * spd);
-      slot.baseScale = 0.8 + Math.random() * 0.5;
+      slot.baseScale = 0.8 + seededRandom() * 0.5;
       slot.mat.color.setHex(colorHex);
       slot.mesh.position.set(x, Math.max(0.12, y), z);
       slot.mesh.scale.setScalar(slot.baseScale);
@@ -372,8 +434,34 @@ class CombatVfxSystem {
     s.mesh.scale.setScalar(0.35);
     s.mesh.visible = true;
   }
-  updateAura(slot, visible, x, y, z, element, charging, chargeLevel, dt) {
-    const aura = slot === true || slot === "player" ? this.playerAura : slot === "enemy2" ? this.enemy2Aura : this.enemyAura;
+  spawnBlastFlash(x, y, z, colorHex, maxScale = 2.4, duration = 0.25) {
+    let slot = null;
+    let oldest = this.blastFlashes[0];
+    for (let i = 0; i < this.blastFlashes.length; i++) {
+      const f = this.blastFlashes[i];
+      if (!f.active) {
+        slot = f;
+        break;
+      }
+      if (f.age > oldest.age) oldest = f;
+    }
+    const target = slot ?? oldest;
+    target.active = true;
+    target.age = 0;
+    target.duration = duration;
+    target.maxScale = maxScale;
+    target.mat.color.setHex(colorHex);
+    target.mat.opacity = 0.92;
+    target.mesh.position.set(x, Math.max(0.15, y), z);
+    target.mesh.scale.setScalar(0.35);
+    target.mesh.visible = true;
+  }
+  updateAura(slot, visible, x, y, z, element, charging, chargeLevel, dt, teamHex) {
+    const idx = typeof slot === "number" ? Math.max(0, Math.min(this.auras.length - 1, slot)) : slot === true || slot === "player" ? 0 : slot === "enemy2" ? 2 : slot === "enemy3" ? 3 : 1;
+    const aura = this.auras[idx];
+    if (teamHex !== void 0) {
+      aura.teamRingMat.color.setHex(teamHex);
+    }
     aura.teamRingMesh.visible = visible;
     if (!visible) {
       aura.ringMesh.visible = false;
@@ -381,38 +469,38 @@ class CombatVfxSystem {
       return;
     }
     aura.teamRingMesh.position.set(x, 0.015, z);
-    aura.teamRingMat.opacity = charging ? 0.56 : 0.28;
+    aura.teamRingMat.opacity = charging ? 0.62 : 0.3;
     if (!charging && chargeLevel < 0.02) {
       aura.ringMesh.visible = false;
       aura.coreMesh.visible = false;
       return;
     }
-    aura.phase += dt * (4.5 + chargeLevel * 9);
+    aura.phase += dt * (5.5 + chargeLevel * 11);
     const hex = getElementAccentHex(element);
     aura.ringMat.color.setHex(hex);
     aura.coreMat.color.setHex(hex);
     aura.group.position.set(x, y, z);
     aura.ringMesh.visible = true;
     aura.coreMesh.visible = true;
-    const pulse = 1 + Math.sin(aura.phase * 1.4) * 0.07;
-    aura.ringMesh.position.y = 0.06 + aura.phase * 0.12 % 0.18;
-    aura.ringMesh.scale.setScalar((0.78 + chargeLevel * 0.55) * pulse);
-    aura.ringMat.opacity = 0.45 + chargeLevel * 0.48;
+    const pulse = 1 + Math.sin(aura.phase * 1.4) * 0.09;
+    aura.ringMesh.position.y = 0.08 + aura.phase * 0.14 % 0.24;
+    aura.ringMesh.scale.setScalar((0.86 + chargeLevel * 0.68) * pulse);
+    aura.ringMat.opacity = 0.56 + chargeLevel * 0.42;
     aura.coreMesh.rotation.y = aura.phase;
     aura.coreMesh.scale.set(
-      (0.75 + chargeLevel * 0.42) * pulse,
-      0.65 + chargeLevel * 0.55,
-      (0.75 + chargeLevel * 0.42) * pulse
+      (0.84 + chargeLevel * 0.52) * pulse,
+      0.72 + chargeLevel * 0.68,
+      (0.84 + chargeLevel * 0.52) * pulse
     );
-    aura.coreMat.opacity = 0.14 + chargeLevel * 0.28;
-    if (chargeLevel > 0.25 && Math.random() < dt * (8 + chargeLevel * 18)) {
+    aura.coreMat.opacity = 0.2 + chargeLevel * 0.34;
+    if (chargeLevel > 0.18 && seededRandom() < dt * (14 + chargeLevel * 24)) {
       this.spawnSparks(
-        x + (Math.random() - 0.5) * 0.9,
+        x + (seededRandom() - 0.5) * 1.25,
         y + 0.15,
-        z + (Math.random() - 0.5) * 0.9,
+        z + (seededRandom() - 0.5) * 1.25,
         hex,
         1,
-        1.4
+        2.1
       );
     }
   }
@@ -423,16 +511,15 @@ class CombatVfxSystem {
       p.age += dt;
       const t = Math.min(1, p.age / p.duration);
       p.vel.multiplyScalar(Math.max(0.2, 1 - 1.4 * dt));
-      p.vel.y += 1.1 * dt;
-      p.mesh.position.addScaledVector(p.vel, dt);
-      p.mesh.rotation.y += dt * 1.6;
-      p.mesh.rotation.x += dt * 1.1;
-      const grow = p.baseScale * (0.45 + Math.sin(t * Math.PI * 0.72) * 1.65);
-      p.mesh.scale.setScalar(grow);
+      p.vel.y += 1.15 * dt;
+      p.sprite.position.addScaledVector(p.vel, dt);
+      p.mat.rotation += p.spin * dt;
+      const grow = p.baseScale * (0.45 + Math.sin(t * Math.PI * 0.72) * 1.85);
+      p.sprite.scale.setScalar(grow);
       p.mat.opacity = 0.62 * (1 - Math.pow(t, 1.35));
       if (t >= 1) {
         p.active = false;
-        p.mesh.visible = false;
+        p.sprite.visible = false;
       }
     }
     for (let i = 0; i < this.shockRings.length; i++) {
@@ -459,7 +546,16 @@ class CombatVfxSystem {
         sp.mesh.position.y = 0.04;
         sp.vel.y *= -0.35;
       }
-      sp.mesh.scale.setScalar(sp.baseScale * (1 - t * 0.75));
+      const speedSq = sp.vel.lengthSq();
+      const s = sp.baseScale * (1 - t * 0.72);
+      if (speedSq > 0.04) {
+        const speed = Math.sqrt(speedSq);
+        _sparkDir.copy(sp.vel).multiplyScalar(1 / speed);
+        sp.mesh.quaternion.setFromUnitVectors(_burstUp, _sparkDir);
+        sp.mesh.scale.set(s * 0.75, s * (1 + Math.min(2.2, speed * 0.16)), s * 0.75);
+      } else {
+        sp.mesh.scale.setScalar(s);
+      }
       sp.mat.opacity = 0.92 * (1 - t);
       if (t >= 1) {
         sp.active = false;
@@ -485,16 +581,30 @@ class CombatVfxSystem {
       const t = Math.min(1, sb.age / sb.duration);
       const ease = 1 - Math.pow(1 - t, 2.4);
       sb.mesh.scale.setScalar(0.35 + ease * sb.maxScale);
-      sb.mat.opacity = 0.92 * (1 - t * t);
+      sb.mat.opacity = 0.94 * (1 - t * t);
       if (t >= 1) {
         sb.active = false;
         sb.mesh.visible = false;
+      }
+    }
+    for (let i = 0; i < this.blastFlashes.length; i++) {
+      const bf = this.blastFlashes[i];
+      if (!bf.active) continue;
+      bf.age += dt;
+      const t = Math.min(1, bf.age / bf.duration);
+      const ease = 1 - Math.pow(1 - t, 2.8);
+      bf.mesh.scale.setScalar(0.35 + ease * bf.maxScale);
+      bf.mat.opacity = 0.92 * Math.pow(1 - t, 1.5);
+      if (t >= 1) {
+        bf.active = false;
+        bf.mesh.visible = false;
       }
     }
   }
   dispose() {
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
+    this.textures.forEach((t) => t.dispose());
   }
 }
 function stepFighterBodyPhysics(state, pos, airHeightRef, solidWalls, vfx, dt, groundFloorY = 0, allowEarlyRecover = false) {
@@ -507,6 +617,7 @@ function stepFighterBodyPhysics(state, pos, airHeightRef, solidWalls, vfx, dt, g
     state.groundBurnCooldown = Math.max(0, state.groundBurnCooldown - dt);
   }
   if (state.reaction !== "none") {
+    const prevAge = state.reactionAge;
     state.reactionAge += dt;
     if (state.reaction === "hitstun" && state.reactionAge >= state.reactionDuration) {
       state.reaction = "none";
@@ -515,33 +626,47 @@ function stepFighterBodyPhysics(state, pos, airHeightRef, solidWalls, vfx, dt, g
       if (state.ko) {
         state.reactionAge = state.reactionDuration;
       } else {
+        state.reactionKipUp = state.hp < state.maxHp * 0.5;
         state.reaction = "getup";
         state.reactionAge = 0;
-        state.reactionDuration = 0.78;
-        state.invulnAge = 0.95;
+        state.reactionDuration = state.reactionKipUp ? 0.56 : 0.62;
+        state.invulnAge = 0.85;
       }
-    } else if (state.reaction === "getup" && state.reactionAge >= state.reactionDuration) {
-      state.reaction = "none";
-      state.reactionAge = 0;
+    } else if (state.reaction === "getup") {
+      if (state.reactionKipUp && prevAge < 0.17 && state.reactionAge >= 0.17) {
+        vfx.spawnShockRing(pos.x, groundFloorY + 0.05, pos.z, 16498468, 1.9);
+        vfx.spawnSparks(pos.x, groundFloorY + 0.22, pos.z, 16639626, 8, 4.2);
+      }
+      if (state.reactionAge >= state.reactionDuration) {
+        state.reaction = "none";
+        state.reactionAge = 0;
+        state.reactionKipUp = false;
+      }
     }
   }
   pos.x += state.vel.x * dt;
   pos.z += state.vel.z * dt;
-  const horizDrag = airHeightRef.airY - groundFloorY > 0.08 ? 2.85 : state.reaction === "knockdown" ? 15.5 : 11.2;
+  const horizSpeed = Math.hypot(state.vel.x, state.vel.z);
+  if (state.reaction === "knockdown" && horizSpeed > 1.8) {
+    if (seededRandom() < dt * 26) {
+      vfx.spawnSparks(pos.x, groundFloorY + 0.14, pos.z, 14077890, 2, Math.min(3.8, horizSpeed * 0.65));
+    }
+    if (seededRandom() < dt * 11) {
+      vfx.spawnSteamCloud(pos.x, groundFloorY + 0.16, pos.z, 2, 0.45);
+    }
+  }
+  const horizDrag = airHeightRef.airY - groundFloorY > 0.08 ? 2.2 : state.reaction === "knockdown" ? state.ko ? state.reactionAge < 0.45 ? 4.6 : 11.5 : 4.1 : state.reaction === "getup" ? 7.8 : 11.2;
   state.vel.x = THREE.MathUtils.damp(state.vel.x, 0, horizDrag, dt);
   state.vel.z = THREE.MathUtils.damp(state.vel.z, 0, horizDrag, dt);
   if (state.wasLaunched || state.reaction === "launched") {
-    const launchGravity = state.vel.y > 0 ? 13.6 : 10.6;
+    const launchGravity = state.vel.y > 0 ? 19.5 : 22;
     state.vel.y -= launchGravity * dt;
-    if (state.vel.y < -3.6) {
-      state.vel.y = THREE.MathUtils.damp(state.vel.y, -9.2, 1.5, dt);
-    }
-    state.vel.y = Math.max(-9.4, state.vel.y);
+    state.vel.y = Math.max(-11, state.vel.y);
     airHeightRef.airY += state.vel.y * dt;
     const heightAboveFloor = airHeightRef.airY - groundFloorY;
-    const minWakeDelay = state.wasInFlight ? 0.5 : 0.66;
-    const earlyManual = allowEarlyRecover && state.reactionAge >= 0.34;
-    const autoMidAirWake = state.reactionAge >= minWakeDelay && (heightAboveFloor >= 4.6 || state.vel.y <= 1.2);
+    const minWakeDelay = state.wasInFlight ? 0.38 : 0.48;
+    const earlyManual = allowEarlyRecover && state.reactionAge >= 0.28;
+    const autoMidAirWake = state.reactionAge >= minWakeDelay && (heightAboveFloor >= 4.2 || state.vel.y <= 0.8);
     if (!state.ko && state.reaction === "launched" && heightAboveFloor >= 2.05 && (earlyManual || autoMidAirWake)) {
       state.reaction = "none";
       state.wasLaunched = false;
@@ -558,21 +683,23 @@ function stepFighterBodyPhysics(state, pos, airHeightRef, solidWalls, vfx, dt, g
       const impactSpeed = Math.abs(state.vel.y);
       state.wasLaunched = false;
       state.vel.y = 0;
-      state.vel.x *= 0.28;
-      state.vel.z *= 0.28;
+      state.vel.x *= 0.78;
+      state.vel.z *= 0.78;
+      state.reactionKipUp = !state.ko && state.hp < state.maxHp * 0.5;
       state.reaction = "knockdown";
       state.reactionAge = 0;
-      state.reactionDuration = state.ko ? 99 : 0.95;
-      state.invulnAge = 1.05;
-      vfx.spawnShockRing(pos.x, groundFloorY + 0.04, pos.z, 13358561, Math.min(3.2, 1.3 + impactSpeed * 0.14));
-      vfx.spawnSparks(pos.x, groundFloorY + 0.18, pos.z, 14077890, 6, 3.2);
-      cameraShake = Math.min(0.28, 0.09 + impactSpeed * 0.015);
+      state.reactionDuration = state.ko ? 1.05 : state.reactionKipUp ? 0.46 : 0.5;
+      state.invulnAge = state.ko ? 1.25 : 0.95;
+      vfx.spawnShockRing(pos.x, groundFloorY + 0.04, pos.z, 13358561, Math.min(3.5, 1.5 + impactSpeed * 0.14));
+      vfx.spawnSparks(pos.x, groundFloorY + 0.18, pos.z, 14077890, 9, 4.2);
+      vfx.spawnSteamCloud(pos.x, groundFloorY + 0.22, pos.z, 4, 0.72);
+      cameraShake = Math.min(0.3, 0.1 + impactSpeed * 0.015);
     }
   } else if (airHeightRef.airY <= groundFloorY) {
     state.vel.y = 0;
   }
   const rSq = pos.x * pos.x + pos.z * pos.z;
-  const maxR = 30;
+  const maxR = 42;
   if (rSq > maxR * maxR) {
     const r = Math.sqrt(rSq);
     pos.x = pos.x / r * maxR;
@@ -621,9 +748,10 @@ const _eWalls = [];
 const _reflectedToP = [];
 const _reflectedToE = [];
 const _tmpRedirectVel = new THREE.Vector3();
-function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attackerState, defenderState, vfx, setClashLabel) {
+function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attackerState, defenderState, consumedIds, vfx, setClashLabel) {
   for (let i = 0; i < offenses.length; i++) {
     const off = offenses[i];
+    if (!off.isAreaPush && !off.isPersistentVortex && consumedIds.has(off.id)) continue;
     for (let j = 0; j < walls.length; j++) {
       const wall = walls[j];
       const dx = off.pos.x - wall.pos.x;
@@ -637,6 +765,18 @@ function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attack
           if (!defenderState.hitIds.has(hitKey)) {
             defenderState.hitIds.add(hitKey);
             defenderSys.damageWall(wall.id, off.strength * 0.9);
+            if (off.element === "air") {
+              attackerSys.notifyAirImpact?.(
+                off.isPersistentVortex ? 0.65 : 0.56,
+                wall.pos.x,
+                wall.pos.y + Math.min(1, wall.height * 0.6),
+                wall.pos.z,
+                off.vel.x,
+                off.vel.y,
+                off.vel.z,
+                true
+              );
+            }
             vfx.spawnSparks(
               wall.pos.x,
               wall.pos.y + Math.min(1, wall.height * 0.6),
@@ -652,27 +792,36 @@ function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attack
       if (wall.kind === "solid") {
         defenderSys.damageWall(wall.id, off.strength);
         attackerSys.consumeOffense(off.id);
-        vfx.spawnShockRing(off.pos.x, off.pos.y * 0.5 + 0.25, off.pos.z, 14251782, 1.5);
-        vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 12753761, 8, 3.8);
+        consumedIds.add(off.id);
+        vfx.spawnBlastFlash(off.pos.x, Math.max(0.4, off.pos.y), off.pos.z, getElementAccentHex(off.element), 1.6 + off.radius, 0.22);
+        vfx.spawnShockRing(off.pos.x, off.pos.y * 0.5 + 0.25, off.pos.z, 14251782, 2.2);
+        vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 12753761, 14, 5.2);
         break;
       }
       if (wall.kind === "fire_wall") {
         if (off.element === "water") {
           attackerSys.consumeOffense(off.id);
+          consumedIds.add(off.id);
           defenderSys.damageWall(wall.id, off.strength * 0.45);
-          vfx.spawnSteamCloud(off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 10, 1.25);
-          vfx.spawnShockRing(off.pos.x, 0.5, off.pos.z, 15857145, 2.1);
+          defenderSys.notifyFireImpact?.(0.85, true, off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 0, 0, 0, true);
+          vfx.spawnBlastFlash(off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 16317180, 2, 0.24);
+          vfx.spawnSteamCloud(off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 14, 1.55);
+          vfx.spawnShockRing(off.pos.x, 0.5, off.pos.z, 15857145, 2.8);
           setClashLabel("STEAM VAPOR!");
         } else {
           attackerSys.consumeOffense(off.id);
+          consumedIds.add(off.id);
           defenderSys.damageWall(wall.id, off.strength * 0.85);
-          vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 16347926, 8, 4.2);
+          vfx.spawnBlastFlash(off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 16347926, 1.8, 0.22);
+          vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 16347926, 12, 5.4);
         }
         break;
       }
       if (wall.kind === "water_redirect") {
         if (off.element === "fire") {
           attackerSys.consumeOffense(off.id);
+          consumedIds.add(off.id);
+          attackerSys.notifyFireImpact?.(0.75, true, off.pos.x, Math.max(0.6, off.pos.y), off.pos.z, 0, 0, 0, true);
           defenderSys.damageWall(wall.id, off.strength * 0.65);
           vfx.spawnSteamCloud(off.pos.x, Math.max(0.6, off.pos.y), off.pos.z, 10, 1.25);
           vfx.spawnShockRing(off.pos.x, 0.6, off.pos.z, 8246268, 2);
@@ -800,8 +949,8 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
   };
   applyTornadoVortex(playerAirSys, _eOffenses, enemySys, consumedE, enemyPos, enemyAirY, enemyState);
   applyTornadoVortex(enemyAirSys, _pOffenses, playerSys, consumedP, playerPos, playerAirY, playerState);
-  handleWallsVsOffenses(_pOffenses, playerSys, _eWalls, enemySys, playerState, enemyState, vfx, setClashLabel);
-  handleWallsVsOffenses(_eOffenses, enemySys, _pWalls, playerSys, enemyState, playerState, vfx, setClashLabel);
+  handleWallsVsOffenses(_pOffenses, playerSys, _eWalls, enemySys, playerState, enemyState, consumedP, vfx, setClashLabel);
+  handleWallsVsOffenses(_eOffenses, enemySys, _pWalls, playerSys, enemyState, playerState, consumedE, vfx, setClashLabel);
   for (let i = 0; i < _pOffenses.length; i++) {
     const po = _pOffenses[i];
     if (po.isAreaPush || consumedP.has(po.id)) continue;
@@ -818,10 +967,12 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
       const mz = (po.pos.z + eo.pos.z) * 0.5;
       const fireVsWater = po.element === "fire" && eo.element === "water" || po.element === "water" && eo.element === "fire";
       if (fireVsWater) {
-        vfx.spawnSteamCloud(mx, my, mz, 12, 1.35);
-        vfx.spawnShockRing(mx, my, mz, 16317180, 2.5);
+        (po.element === "fire" ? playerFireSys : enemyFireSys).notifyFireImpact?.(0.92, true, mx, my, mz, 0, 0, 0, true);
+        vfx.spawnBlastFlash(mx, my, mz, 16777215, 2.9, 0.3);
+        vfx.spawnSteamCloud(mx, my, mz, 16, 1.65);
+        vfx.spawnShockRing(mx, my, mz, 16317180, 3.6);
         setClashLabel("STEAM CLASH!");
-        cameraShake = Math.max(cameraShake, 0.14);
+        cameraShake = Math.max(cameraShake, 0.22);
         const pFireBonus = po.element === "fire" ? 1.12 : 1;
         const eFireBonus = eo.element === "fire" ? 1.12 : 1;
         const pPow = po.strength * pFireBonus;
@@ -846,12 +997,13 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
             consumedE.add(eo.id);
           }
         }
-        hitStop = Math.max(hitStop, 0.035);
+        hitStop = Math.max(hitStop, 0.048);
       } else {
-        vfx.spawnShockRing(mx, my, mz, 16774064, 2.2);
-        vfx.spawnSparks(mx, my, mz, 16765286, 10, 4.8);
+        vfx.spawnBlastFlash(mx, my, mz, 16774064, 2.6, 0.28);
+        vfx.spawnShockRing(mx, my, mz, 16774064, 3.4);
+        vfx.spawnSparks(mx, my, mz, 16765286, 16, 6.2);
         setClashLabel("ELEMENTAL CLASH!");
-        cameraShake = Math.max(cameraShake, 0.12);
+        cameraShake = Math.max(cameraShake, 0.19);
         if (po.strength > eo.strength * 1.35) {
           if (!eo.isPersistentVortex) {
             enemySys.consumeOffense(eo.id);
@@ -883,7 +1035,7 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
         const evapP = playerWaterSys.evaporateAt?.(o.pos.x, o.pos.z, o.radius + 0.55) ?? false;
         const evapE = enemyWaterSys.evaporateAt?.(o.pos.x, o.pos.z, o.radius + 0.55) ?? false;
         const inLake = playerWaterSys.isInArenaWater?.(o.pos.x, o.pos.z) ?? false;
-        if (evapP || evapE || inLake && Math.random() < 0.25) {
+        if (evapP || evapE || inLake && seededRandom() < 0.25) {
           vfx.spawnSteamCloud(o.pos.x, 0.25, o.pos.z, 5, 0.9);
         }
       } else if (o.element !== "fire" && o.pos.y <= 2.1) {
@@ -892,6 +1044,7 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
         const dousedE = enemyFireSys.extinguishAt?.(o.pos.x, o.pos.z, extRadius) ?? false;
         if (dousedP || dousedE) {
           if (o.element === "water") {
+            (dousedP ? playerFireSys : enemyFireSys).notifyFireImpact?.(0.64, true, o.pos.x, 0.35, o.pos.z, 0, 0, 0, true);
             vfx.spawnSteamCloud(o.pos.x, 0.35, o.pos.z, 7, 1.05);
             setClashLabel("FIRE EXTINGUISHED!");
           } else {
@@ -911,6 +1064,7 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
       st.groundBurnCooldown = 0.88;
       st.hp = Math.max(0, st.hp - 4);
       st.ko = st.hp <= 0;
+      (f1 && f1.dist < 0.88 ? playerFireSys : enemyFireSys).notifyFireImpact?.(0.48, false, pos.x, airY + 0.35, pos.z, 0, 0, 0, true);
       vfx.spawnSparks(pos.x, airY + 0.35, pos.z, 16347926, 6, 3.2);
     }
   };
@@ -944,7 +1098,7 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
             break;
           } else if (d3 > hitDist && speed > 5 && dx * o.vel.x + dz * o.vel.z >= 0 && o.damage >= 12) {
             targetState.grazedIds.add(o.id);
-            if (Math.random() < 0.36) {
+            if (seededRandom() < 0.36) {
               closeCall = {
                 x: (targetPos.x + o.pos.x) * 0.5,
                 y: Math.max(0.45, (targetCenterY + o.pos.y) * 0.5),
@@ -974,6 +1128,17 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
       targetState.hitIds.add(o.id);
       if (!o.isAreaPush && !o.isPersistentVortex) {
         attackerSys.consumeOffense(o.id);
+      } else if (o.element === "air") {
+        attackerSys.notifyAirImpact?.(
+          o.isPersistentVortex ? 0.72 : 0.62,
+          targetPos.x,
+          targetCenterY,
+          targetPos.z,
+          o.vel.x,
+          o.vel.y,
+          o.vel.z,
+          true
+        );
       }
       let dmg = o.damage;
       if (o.element === "fire" && targetElement === "water") {
@@ -1000,25 +1165,31 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
       targetState.reactionHitRelY = Math.max(0.4, Math.min(1.65, o.pos.y - targetAirY));
       targetState.reactionHitLocalZ = 1;
       const shouldLaunch = targetState.ko || o.causesKnockdown || o.launchVy >= 2.8;
+      targetState.reactionKipUp = !targetState.ko && targetState.hp < targetState.maxHp * 0.5;
       if (shouldLaunch) {
-        const launchPop = targetState.wasInFlight && !targetState.ko ? Math.min(3.2, Math.max(1.8, o.launchVy * 0.55)) : Math.max(3.6, o.launchVy);
+        const launchPop = targetState.wasInFlight && !targetState.ko ? Math.min(2.8, Math.max(1.6, o.launchVy * 0.52)) : o.launchVy < 3.4 && !targetState.ko ? Math.min(2.7, Math.max(1.9, o.launchVy * 0.75)) : Math.max(3.4, o.launchVy);
         targetState.vel.y = Math.max(targetState.vel.y * 0.25, launchPop);
         targetState.wasLaunched = true;
         targetState.reaction = "launched";
         targetState.reactionAge = 0;
-        targetState.reactionDuration = 1.25;
-        hitStop = Math.max(hitStop, 0.042);
-        cameraShake = Math.max(cameraShake, 0.22);
+        targetState.reactionDuration = 0.65;
+        hitStop = Math.max(hitStop, 0.055);
+        cameraShake = Math.max(cameraShake, 0.28);
       } else {
         targetState.reaction = "hitstun";
         targetState.reactionAge = 0;
-        targetState.reactionDuration = 0.36;
-        hitStop = Math.max(hitStop, 0.024);
-        cameraShake = Math.max(cameraShake, 0.1);
+        targetState.reactionDuration = 0.34;
+        hitStop = Math.max(hitStop, 0.032);
+        cameraShake = Math.max(cameraShake, 0.15);
       }
       const fxColor = getElementAccentHex(o.element);
-      vfx.spawnShockRing(targetPos.x, targetCenterY * 0.7, targetPos.z, fxColor, shouldLaunch ? 2.4 : 1.5);
-      vfx.spawnSparks(targetPos.x, targetCenterY, targetPos.z, fxColor, shouldLaunch ? 12 : 7, shouldLaunch ? 5.2 : 3.4);
+      const impactScale = (shouldLaunch ? 2.6 : 1.7) + o.radius * 0.9;
+      vfx.spawnBlastFlash(targetPos.x, targetCenterY, targetPos.z, fxColor, impactScale, shouldLaunch ? 0.3 : 0.22);
+      vfx.spawnShockRing(targetPos.x, targetCenterY * 0.7, targetPos.z, fxColor, shouldLaunch ? 3.8 : 2.3);
+      if (shouldLaunch) {
+        vfx.spawnShockRing(targetPos.x, targetAirY + 0.08, targetPos.z, 16777215, 3.2);
+      }
+      vfx.spawnSparks(targetPos.x, targetCenterY, targetPos.z, fxColor, shouldLaunch ? 20 : 12, shouldLaunch ? 6.8 : 4.6);
       break;
     }
   };
@@ -1045,7 +1216,7 @@ function closestPointOnSeg(a, b, p, out) {
   const t = Math.max(0, Math.min(1, _segAP.dot(_segAB) / lenSq));
   return out.copy(a).addScaledVector(_segAB, t);
 }
-function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, attackerElement, kind, comboStep, limbPrevPos, limbCurPos, impactStyle, reachMul, defenderPos, defenderAirY, defenderHeading, defenderState, attackerState, playerEarthSys, enemyEarthSys, vfx, isDuel) {
+function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, attackerElement, kind, comboStep, limbPrevPos, limbCurPos, impactStyle, reachMul, defenderPos, defenderAirY, defenderHeading, defenderState, attackerState, playerEarthSys, enemyEarthSys, vfx, isDuel, defenderWindingUp = false) {
   const fwdX = Math.sin(attackerHeading);
   const fwdZ = Math.cos(attackerHeading);
   const fxHex = getElementAccentHex(attackerElement);
@@ -1128,8 +1299,8 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
     }
     return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
   }
-  if (limbDist > 0.56 * reachMul && !pocketHit) {
-    if ((comboStep >= 1 || kind === "kick") && limbDist <= 0.84 * reachMul && bodyDy <= 1.2 && Math.random() < 0.26) {
+  if (limbDist > 0.62 * reachMul && !pocketHit) {
+    if ((comboStep >= 1 || kind === "kick") && limbDist <= 0.88 * reachMul && bodyDy <= 1.2 && seededRandom() < 0.28) {
       return {
         hit: false,
         hitWall: false,
@@ -1157,44 +1328,82 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
   const hitLocalX = THREE.MathUtils.clamp((relOffX * defLeftX + relOffZ * defLeftZ) * 2.2, -1, 1);
   const hitLocalZ = THREE.MathUtils.clamp((relOffX * defFwdX + relOffZ * defFwdZ) * 2.2, -1, 1);
   const hitRelY = Math.max(0.25, Math.min(1.7, limbY - defenderAirY));
-  const isFinisher = comboStep === 2;
-  const dmg = comboStep === 0 ? 7 : comboStep === 1 ? 10 : 17;
+  const isFinisher = comboStep >= 3 || comboStep >= 2 && impactStyle === "uppercut";
+  const isHeavyStep = comboStep === 2 && !isFinisher;
+  const isCounterHit = defenderWindingUp && !defenderState.ko;
+  const baseDmg = comboStep === 0 ? kind === "kick" ? 8 : 7 : comboStep === 1 ? kind === "kick" ? 11 : 10 : comboStep === 2 ? kind === "kick" ? 15 : 13 : kind === "kick" ? 21 : 19;
+  const dmg = isCounterHit ? Math.round(baseDmg * 1.35) : baseDmg;
   defenderState.hp = Math.max(0, defenderState.hp - dmg);
   defenderState.ko = defenderState.hp <= 0;
-  attackerState.energy = Math.min(attackerState.maxEnergy, attackerState.energy + 5);
+  attackerState.energy = Math.min(attackerState.maxEnergy, attackerState.energy + (isCounterHit ? 8 : 5));
   const kx = bodyDist > 0.05 ? bdx / bodyDist : fwdX;
   const kz = bodyDist > 0.05 ? bdz / bodyDist : fwdZ;
-  const kb = isFinisher ? 9.8 : comboStep === 1 ? 4.4 : 2.9;
+  let kb = isFinisher ? impactStyle === "uppercut" ? 6.4 : 11.4 : isHeavyStep ? kind === "kick" ? 6.4 : 5.4 : comboStep === 1 ? kind === "kick" ? 5.2 : 4.2 : kind === "kick" ? 4.2 : 2.8;
+  if (isCounterHit) kb *= 1.32;
   defenderState.vel.x = kx * kb;
   defenderState.vel.z = kz * kb;
   defenderState.reactionStyle = impactStyle;
   defenderState.reactionHitLocalX = hitLocalX;
   defenderState.reactionHitRelY = hitRelY;
   defenderState.reactionHitLocalZ = hitLocalZ;
+  let burstNx = kx;
+  let burstNy = 0.12;
+  let burstNz = kz;
+  if (impactStyle === "uppercut") {
+    burstNx = kx * 0.45;
+    burstNy = 0.85;
+    burstNz = kz * 0.45;
+  } else if (impactStyle === "hook_left") {
+    burstNx = -kz * 0.72 + kx * 0.55;
+    burstNy = 0.06;
+    burstNz = kx * 0.72 + kz * 0.55;
+  } else if (impactStyle === "hook_right") {
+    burstNx = kz * 0.72 + kx * 0.55;
+    burstNy = 0.06;
+    burstNz = -kx * 0.72 + kz * 0.55;
+  }
+  defenderState.reactionKipUp = !defenderState.ko && defenderState.hp < defenderState.maxHp * 0.5;
   if (isFinisher || defenderState.ko) {
-    const launchPop = defenderState.wasInFlight && !defenderState.ko ? 2.8 : impactStyle === "uppercut" ? 5.4 : 4.4;
+    const launchPop = defenderState.wasInFlight && !defenderState.ko ? impactStyle === "uppercut" ? 2.8 : 2.4 : impactStyle === "uppercut" ? 5.4 : 3.3;
     defenderState.vel.y = Math.max(defenderState.vel.y * 0.25, launchPop);
     defenderState.wasLaunched = true;
     defenderState.reaction = "launched";
     defenderState.reactionAge = 0;
-    defenderState.reactionDuration = 1.18;
-    vfx.spawnStrikeBurst(contactX, contactY, contactZ, kx, 0.15, kz, fxHex, 2.1);
-    vfx.spawnShockRing(defenderPos.x, contactY * 0.72, defenderPos.z, fxHex, 2.2);
-    vfx.spawnSparks(contactX, contactY, contactZ, fxHex, 13, 5.4);
-    return { hit: true, hitWall: false, hitStop: 0.086, cameraShake: 0.23, closeCall: null };
+    defenderState.reactionDuration = 0.65 + (isCounterHit ? 0.1 : 0);
+    vfx.spawnBlastFlash(contactX, contactY, contactZ, fxHex, isCounterHit ? 2.65 : 2.35, 0.26);
+    vfx.spawnStrikeBurst(contactX, contactY, contactZ, burstNx, burstNy, burstNz, fxHex, isCounterHit ? 3.25 : 2.9);
+    vfx.spawnShockRing(defenderPos.x, contactY * 0.72, defenderPos.z, isCounterHit ? 16774064 : fxHex, isCounterHit ? 3.65 : 3.2);
+    vfx.spawnSparks(contactX, contactY, contactZ, fxHex, 18, 6.8);
+    if (isCounterHit) {
+      vfx.spawnSparks(contactX, contactY, contactZ, 16774064, 10, 6.2);
+    }
+    return {
+      hit: true,
+      hitWall: false,
+      hitStop: 0.088 + (isCounterHit ? 0.024 : 0),
+      cameraShake: 0.29 + (isCounterHit ? 0.05 : 0),
+      closeCall: null,
+      counterHit: isCounterHit
+    };
   }
   defenderState.reaction = "hitstun";
   defenderState.reactionAge = 0;
-  defenderState.reactionDuration = comboStep === 1 ? 0.36 : 0.3;
-  vfx.spawnStrikeBurst(contactX, contactY, contactZ, kx, 0.05, kz, fxHex, comboStep === 1 ? 1.45 : 1.15);
-  vfx.spawnShockRing(contactX, contactY * 0.72, contactZ, fxHex, comboStep === 1 ? 1.4 : 1.1);
-  vfx.spawnSparks(contactX, contactY, contactZ, fxHex, comboStep === 1 ? 9 : 6, 3.8);
+  defenderState.reactionDuration = (isHeavyStep ? 0.39 : comboStep === 1 ? 0.33 : 0.27) + (isCounterHit ? 0.1 : 0);
+  const hitScale = isHeavyStep ? 1.85 : comboStep === 1 ? 1.5 : 1.2;
+  vfx.spawnBlastFlash(contactX, contactY, contactZ, fxHex, hitScale + (isCounterHit ? 0.35 : 0), 0.18);
+  vfx.spawnStrikeBurst(contactX, contactY, contactZ, burstNx, burstNy, burstNz, fxHex, (isHeavyStep ? 2.45 : comboStep === 1 ? 2 : 1.65) + (isCounterHit ? 0.45 : 0));
+  vfx.spawnShockRing(contactX, contactY * 0.72, contactZ, isCounterHit ? 16774064 : fxHex, (isHeavyStep ? 2.4 : comboStep === 1 ? 1.9 : 1.55) + (isCounterHit ? 0.55 : 0));
+  vfx.spawnSparks(contactX, contactY, contactZ, fxHex, isHeavyStep ? 14 : comboStep === 1 ? 11 : 9, isHeavyStep ? 5.6 : 4.8);
+  if (isCounterHit) {
+    vfx.spawnSparks(contactX, contactY, contactZ, 16774064, 10, 6.2);
+  }
   return {
     hit: true,
     hitWall: false,
-    hitStop: comboStep === 1 ? 0.056 : 0.042,
-    cameraShake: comboStep === 1 ? 0.125 : 0.085,
-    closeCall: null
+    hitStop: (isHeavyStep ? 0.07 : comboStep === 1 ? 0.056 : 0.044) + (isCounterHit ? 0.024 : 0),
+    cameraShake: (isHeavyStep ? 0.2 : comboStep === 1 ? 0.15 : 0.11) + (isCounterHit ? 0.05 : 0),
+    closeCall: null,
+    counterHit: isCounterHit
   };
 }
 class EnemyAIController {
@@ -1221,9 +1430,10 @@ class EnemyAIController {
     __publicField(this, "activeChargeType", null);
     __publicField(this, "chargeElapsed", 0);
     __publicField(this, "chargeTarget", 0);
+    __publicField(this, "meleeBurstRemaining", 0);
   }
   reset() {
-    this.strafeDir = Math.random() < 0.5 ? 1 : -1;
+    this.strafeDir = seededRandom() < 0.5 ? 1 : -1;
     this.strafeTimer = 1.6;
     this.attackCooldown = 1.15;
     this.meleeCooldown = 0.35;
@@ -1237,13 +1447,14 @@ class EnemyAIController {
     this.flightHoldTarget = 0;
     this.flightSessionTimer = 0;
     this.flightDescendTimer = 0;
-    this.flightCooldown = 7.2 + Math.random() * 2.5;
+    this.flightCooldown = 7.2 + seededRandom() * 2.5;
     this.flightDesiredHeight = 2.5;
     this.playerHighTime = 0;
     this.airJumpTimer = 0.5;
     this.activeChargeType = null;
     this.chargeElapsed = 0;
     this.chargeTarget = 0;
+    this.meleeBurstRemaining = 0;
   }
   cancelFlight() {
     this.flightActive = false;
@@ -1272,6 +1483,7 @@ class EnemyAIController {
     if (enemyState.ko || playerState.ko || enemyState.reaction !== "none") {
       this.activeChargeType = null;
       this.chargeElapsed = 0;
+      this.meleeBurstRemaining = 0;
       if (enemyState.ko || enemyState.reaction === "launched" || enemyState.reaction === "knockdown" || enemyState.reaction === "getup") {
         this.flightActive = false;
         this.flightHoldElapsed = 0;
@@ -1290,8 +1502,8 @@ class EnemyAIController {
     const airGap = playerAirY - enemyAirY;
     this.strafeTimer -= dt;
     if (this.strafeTimer <= 0) {
-      this.strafeDir = Math.random() < 0.5 ? 1 : -1;
-      this.strafeTimer = (0.95 + Math.random() * 1.25) * Math.max(0.65, cdScale);
+      this.strafeDir = seededRandom() < 0.5 ? 1 : -1;
+      this.strafeTimer = (0.95 + seededRandom() * 1.25) * Math.max(0.65, cdScale);
     }
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     this.meleeCooldown = Math.max(0, this.meleeCooldown - dt);
@@ -1316,7 +1528,7 @@ class EnemyAIController {
         if (enemyAirY <= 1.25 || this.flightDescendTimer >= 1.55) {
           this.flightActive = false;
           this.flightDescendTimer = 0;
-          this.flightCooldown = (isAirOrFire ? 12.5 : 14.5) + Math.random() * 6.5 * cdScale;
+          this.flightCooldown = (isAirOrFire ? 12.5 : 14.5) + seededRandom() * 6.5 * cdScale;
         }
       } else {
         this.flightDescendTimer = 0;
@@ -1333,12 +1545,12 @@ class EnemyAIController {
         this.flightHoldElapsed = 0;
         this.flightActive = true;
         this.flightDescendTimer = 0;
-        this.flightSessionTimer = playerIsSustainedHigh ? 4.8 : 2.8 + Math.random() * 1.4;
-        this.flightDesiredHeight = playerIsSustainedHigh ? THREE.MathUtils.clamp(playerAirY + 0.45, 2.4, 22) : 2 + Math.random() * 1.2;
+        this.flightSessionTimer = playerIsSustainedHigh ? 4.8 : 2.8 + seededRandom() * 1.4;
+        this.flightDesiredHeight = playerIsSustainedHigh ? THREE.MathUtils.clamp(playerAirY + 0.45, 2.4, 22) : 2 + seededRandom() * 1.2;
         out.specialFlight = true;
         out.ascend = true;
       }
-    } else if (playerIsSustainedHigh && airGap > 1.6 && this.flightCooldown <= 3.6 && Math.random() < dt * 1.45 || this.flightCooldown <= 0 && Math.random() < dt * ((isAirOrFire ? 0.09 : 0.065) * diff)) {
+    } else if (playerIsSustainedHigh && airGap > 1.6 && this.flightCooldown <= 3.6 && seededRandom() < dt * 1.45 || this.flightCooldown <= 0 && seededRandom() < dt * ((isAirOrFire ? 0.09 : 0.065) * diff)) {
       this.flightHoldTarget = 0.34;
       this.flightHoldElapsed = 0;
     }
@@ -1353,7 +1565,7 @@ class EnemyAIController {
         out.triggerAttack = { type: this.activeChargeType, charge: level };
         this.activeChargeType = null;
         this.chargeElapsed = 0;
-        this.attackCooldown = (1.35 + Math.random() * 0.8) * cdScale;
+        this.attackCooldown = (1.35 + seededRandom() * 0.8) * cdScale;
         return out;
       }
       out.charging = true;
@@ -1361,27 +1573,35 @@ class EnemyAIController {
       out.chargeType = this.activeChargeType;
       return out;
     }
+    const verticalClose = Math.abs(airGap) < 1.65;
+    if (this.meleeBurstRemaining > 0 && enemyActionTimer > 0.08 && enemyActionTimer <= 0.35 && this.meleeCooldown <= 0 && dist < 2.55 && verticalClose && playerState.reaction !== "knockdown") {
+      out.triggerMelee = seededRandom() < (this.meleeBurstRemaining === 1 ? 0.42 : 0.62) ? "punch" : "kick";
+      this.meleeBurstRemaining--;
+      this.meleeCooldown = this.meleeBurstRemaining > 0 ? 0.14 : (0.34 + seededRandom() * 0.24) * cdScale;
+      return out;
+    }
     if (enemyActionTimer > 0.08) {
       return out;
     }
     const dodgeChanceScale = THREE.MathUtils.clamp(diff, 0.8, 1.65);
-    if (incomingThreatDist < 4.4 || dist < 1.95 && Math.abs(airGap) < 1.6 && playerActionTimer > 0.1) {
-      if (this.dodgeCooldown <= 0 && enemyState.energy >= 8 && Math.random() < (dist < 1.95 ? 0.34 : 0.46) * dodgeChanceScale) {
+    if (incomingThreatDist < 4.4 || dist < 2.15 && verticalClose && playerActionTimer > 0.05) {
+      if (this.dodgeCooldown <= 0 && enemyState.energy >= 8 && seededRandom() < (dist < 2.15 ? 0.36 : 0.46) * dodgeChanceScale) {
+        this.meleeBurstRemaining = 0;
         out.dodgeDir = this.strafeDir > 0 ? 1 : -1;
-        this.dodgeCooldown = (1.22 + Math.random() * 0.65) * cdScale;
+        this.dodgeCooldown = (1.15 + seededRandom() * 0.65) * cdScale;
         return out;
       }
       if (incomingThreatDist < 4.2 && this.attackCooldown <= 0.35 && enemyState.energy >= ATTACK_BASE_ENERGY.leg1) {
-        out.triggerAttack = { type: "leg1", charge: Math.random() < 0.35 * dodgeChanceScale ? 0.35 : 0 };
+        out.triggerAttack = { type: "leg1", charge: seededRandom() < 0.35 * dodgeChanceScale ? 0.35 : 0 };
         this.attackCooldown = 1.65 * cdScale;
         return out;
       }
     }
-    if (enemyElement !== "air" && this.specialCooldown <= 0 && enemyState.energy >= 30 && dist < 11.5 && Math.random() < dt * (0.45 * diff)) {
+    if (enemyElement !== "air" && this.specialCooldown <= 0 && enemyState.energy >= 30 && dist < 11.5 && seededRandom() < dt * (0.45 * diff)) {
       out.triggerSpecial = true;
       this.specialCooldown = 8.2 * cdScale;
     }
-    if (this.trapCooldown <= 0 && enemyState.energy >= 46 && dist >= 1.8 && dist <= 12.5 && playerState.reaction === "none" && Math.random() < dt * (0.34 * diff)) {
+    if (this.trapCooldown <= 0 && enemyState.energy >= 46 && dist >= 1.8 && dist <= 12.5 && playerState.reaction === "none" && seededRandom() < dt * (0.34 * diff)) {
       out.triggerTrap = true;
       this.trapCooldown = 20.5 - Math.min(5, (diff - 1) * 4.5);
       return out;
@@ -1399,12 +1619,11 @@ class EnemyAIController {
           out.analog.y = THREE.MathUtils.clamp(nz2 * 0.8 + nx2 * this.strafeDir * 0.5, -1, 1);
           return out;
         }
-      } else if (dist > 7.4 && this.rideCooldown <= 0 && enemyState.energy > 42 && Math.random() < dt * (1.15 * diff)) {
-        this.rideTimer = 1.8 + Math.random() * 1.1;
+      } else if (dist > 7.4 && this.rideCooldown <= 0 && enemyState.energy > 42 && seededRandom() < dt * (1.15 * diff)) {
+        this.rideTimer = 1.8 + seededRandom() * 1.1;
         this.rideCooldown = 6.2 * cdScale;
       }
     }
-    const verticalClose = Math.abs(airGap) < 1.65;
     const wantsBrawl = dist < 3.6 && verticalClose;
     const preferredMin = wantsBrawl ? 1.12 : out.specialFlight ? 2.4 : enemyElement === "air" ? 2.4 : 2;
     const preferredMax = out.specialFlight ? 6.2 : enemyElement === "fire" ? 4.8 : 5.4;
@@ -1414,22 +1633,28 @@ class EnemyAIController {
     const sz = nx * this.strafeDir;
     let fwdFactor = 0.28;
     if (dist > preferredMax) fwdFactor = 0.9;
-    else if (dist < preferredMin) fwdFactor = -0.38;
+    else if (dist < preferredMin) fwdFactor = -0.04;
     else if (wantsBrawl && dist > 1.35) fwdFactor = 0.45;
-    const strafeWeight = dist < 4.5 ? 0.62 : 0.36;
+    const strafeWeight = dist < 4.5 ? 0.78 : 0.42;
     out.analog.x = THREE.MathUtils.clamp(nx * fwdFactor + sx * strafeWeight, -1, 1);
     out.analog.y = THREE.MathUtils.clamp(nz * fwdFactor + sz * strafeWeight, -1, 1);
-    if (!out.specialFlight && incomingThreatDist < 2.8 && Math.random() < dt * (1.45 * diff)) {
+    if (!out.specialFlight && incomingThreatDist < 2.8 && seededRandom() < dt * (1.45 * diff)) {
       out.jump = true;
     }
-    if (dist < 2.25 && verticalClose && this.meleeCooldown <= 0 && playerState.reaction !== "knockdown") {
-      out.triggerMelee = Math.random() < 0.54 ? "punch" : "kick";
-      this.meleeCooldown = (0.26 + Math.random() * 0.2) * cdScale;
+    if (dist < 2.45 && verticalClose && this.meleeCooldown <= 0 && playerState.reaction !== "knockdown") {
+      if (this.meleeBurstRemaining <= 0) {
+        const comboRoll = seededRandom();
+        this.meleeBurstRemaining = comboRoll < 0.28 ? 3 : comboRoll < 0.65 ? 2 : comboRoll < 0.88 ? 1 : 0;
+      } else {
+        this.meleeBurstRemaining--;
+      }
+      out.triggerMelee = seededRandom() < 0.54 ? "punch" : "kick";
+      this.meleeCooldown = this.meleeBurstRemaining > 0 ? 0.12 : (0.34 + seededRandom() * 0.24) * cdScale;
       return out;
     }
     const effectiveRange = out.specialFlight ? 14.5 : 11.5;
     if (this.attackCooldown <= 0 && dist < effectiveRange && playerState.reaction !== "knockdown") {
-      const roll = Math.random();
+      const roll = seededRandom();
       let chosen = "hand1";
       if (roll < 0.36) chosen = "hand1";
       else if (roll < 0.68) chosen = "hand2";
@@ -1441,23 +1666,41 @@ class EnemyAIController {
       const cost = ATTACK_BASE_ENERGY[chosen];
       if (enemyState.energy >= cost) {
         const chargeProb = THREE.MathUtils.clamp((playerActionTimer <= 0 ? 0.52 : 0.3) * diff, 0.25, 0.78);
-        const wantsCharge = enemyState.energy >= cost + 14 && Math.random() < chargeProb;
+        const wantsCharge = enemyState.energy >= cost + 14 && seededRandom() < chargeProb;
         if (wantsCharge) {
           const maxHold = getMaxChargeHoldSeconds(enemyElement, chosen);
           this.activeChargeType = chosen;
           this.chargeElapsed = 0;
-          this.chargeTarget = Math.min(maxHold, 0.4 + Math.random() * (maxHold * 0.7));
+          this.chargeTarget = Math.min(maxHold, 0.4 + seededRandom() * (maxHold * 0.7));
           out.charging = true;
           out.chargeLevel = 0.02;
           out.chargeType = chosen;
         } else {
           out.triggerAttack = { type: chosen, charge: 0 };
-          this.attackCooldown = (1.35 + Math.random() * 0.85) * cdScale;
+          this.attackCooldown = (1.35 + seededRandom() * 0.85) * cdScale;
         }
       }
     }
     return out;
   }
+}
+function aiOutputToControllerInput(aiOut, targetSlot) {
+  return {
+    analog: { x: aiOut.analog.x, y: aiOut.analog.y },
+    jump: aiOut.jump,
+    dodgeDir: aiOut.dodgeDir,
+    ascend: aiOut.ascend,
+    descend: aiOut.descend,
+    triggerAttack: aiOut.triggerAttack ? { ...aiOut.triggerAttack } : null,
+    triggerMelee: aiOut.triggerMelee,
+    triggerSpecial: aiOut.triggerSpecial,
+    triggerTrap: aiOut.triggerTrap,
+    chargeType: aiOut.chargeType,
+    charging: aiOut.charging,
+    riding: aiOut.specialFlight ? "special" : aiOut.riding ? "normal" : "none",
+    specialFlight: aiOut.specialFlight,
+    targetSlot
+  };
 }
 export {
   ATTACK_BASE_ENERGY,
@@ -1465,6 +1708,7 @@ export {
   EnemyAIController,
   MAX_CHARGE_EXTRA_ENERGY,
   MAX_CHARGE_HOLD_SECONDS,
+  aiOutputToControllerInput,
   createFighterCombatState,
   getMaxChargeHoldSeconds,
   resetFighterCombatState,
