@@ -883,10 +883,10 @@ class NetworkSession {
     return {
       slots: this.config.slots.map((s, idx) => {
         let control = "ai";
-        if (s.isCpu || !s.peerId && idx > 0) {
-          control = "ai";
-        } else if (idx === resolvedLocalSlot) {
+        if (idx === resolvedLocalSlot) { // ME_FIRST
           control = "p1";
+        } else if (s.isCpu || !s.peerId && idx > 0) {
+          control = "ai";
         } else {
           control = "remote";
         }

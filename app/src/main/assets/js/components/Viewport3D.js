@@ -5423,7 +5423,7 @@ const Viewport3D = ({
               targetSlot: s.focusedTargetSlot
             };
             if (isWifi && i === localPrimIdx) {
-              networkSession.sendInputFrame(localPrimIdx, ctrlObj);
+              networkSession.sendInputFrame(ctrlObj);
             }
             stepControllers[i] = {
               ctrl: ctrlObj,
