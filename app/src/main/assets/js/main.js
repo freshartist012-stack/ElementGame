@@ -1,3 +1,4 @@
+import "./network/pauseSync.js";
 import "./storage/GameStateStorage.js";
 import { jsx } from "../vendor/react-jsx-runtime.js";
 import { createRoot } from "../vendor/react-dom-client.js";

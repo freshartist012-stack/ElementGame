@@ -56,7 +56,10 @@ class GameBridge(
     @JavascriptInterface
     fun getRecommendedGraphicsTier(): String {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val isLowRam = am?.isLowRamDevice == true
+        val mi = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mi)
+        val gb = mi.totalMem / 1073741824.0
+        val isLowRam = am?.isLowRamDevice == true || gb < 4.5
         return if (isLowRam) "low" else "medium"
     }
 

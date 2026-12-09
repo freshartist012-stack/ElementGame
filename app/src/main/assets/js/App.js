@@ -405,6 +405,17 @@ function App() {
     return () => window.removeEventListener("kinesis:toggle-pause", onHostTogglePause);
   }, [togglePause]);
   useEffect(() => {
+    const onRemotePause = (e) => setPaused(Boolean(e.detail));
+    window.addEventListener("kinesis:remote-pause", onRemotePause);
+    return () => window.removeEventListener("kinesis:remote-pause", onRemotePause);
+  }, []);
+  useEffect(() => {
+    const role = window.KinesisNetwork?.role;
+    if (role === "host" || role === "joiner") {
+      window.AndroidBridge?.sendNetworkPacket?.(JSON.stringify({ t: "pause", paused }));
+    }
+  }, [paused]);
+  useEffect(() => {
     const unsubLobby = networkSession.subscribeLobby((snap) => {
       setWifiRole(snap.role);
     });

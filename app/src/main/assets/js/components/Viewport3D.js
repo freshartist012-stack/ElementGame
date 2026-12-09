@@ -1948,7 +1948,10 @@ const Viewport3D = ({
         s.sim.combat.ko = Boolean(src.ko);
         if (typeof src.x === "number" && typeof src.z === "number") {
           const dist = Math.hypot(src.x - s.sim.pos.x, src.z - s.sim.pos.z);
-          if (dist > 4.5) {
+          const localCtl = s.control !== "ai" && s.control !== "remote";
+          if (localCtl && dist <= 8) {
+            s.remoteCorrection.active = false;
+          } else if (dist > 4.5) {
             s.sim.pos.x = src.x;
             s.sim.pos.z = src.z;
             if (typeof src.heading === "number") s.sim.heading = src.heading;
