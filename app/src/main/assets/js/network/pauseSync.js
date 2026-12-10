@@ -8,6 +8,10 @@ networkSession.onNativePacket = function (rawJson) {
       window.dispatchEvent(new CustomEvent("kinesis:remote-pause", { detail: Boolean(msg.paused) }));
       return;
     }
+    if (msg && msg.t === "pp") {
+      window.dispatchEvent(new CustomEvent("kinesis:peer-pos", { detail: msg }));
+      return;
+    }
   } catch (e) {}
   original(rawJson);
 };

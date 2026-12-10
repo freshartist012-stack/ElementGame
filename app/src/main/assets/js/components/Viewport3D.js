@@ -1980,6 +1980,33 @@ const Viewport3D = ({
         applyGameSnapshot(snap);
       }
     });
+    const onPeerPos = (e) => {
+      if (propsRef.current.mode !== "wifi" || networkSession.getRole() !== "host") return;
+      const d = e.detail || {};
+      const i = Number(d.slot);
+      if (!Number.isInteger(i) || i < 0 || i >= MAX_FIGHTERS) return;
+      const s = slots[i];
+      if (!s || !s.active || s.control !== "remote") return;
+      if (typeof d.x !== "number" || typeof d.z !== "number") return;
+      const dist = Math.hypot(d.x - s.sim.pos.x, d.z - s.sim.pos.z);
+      if (dist > 3) {
+        s.sim.pos.x = d.x;
+        s.sim.pos.z = d.z;
+        if (typeof d.h === "number") s.sim.heading = d.h;
+      } else {
+        s.sim.pos.x = THREE.MathUtils.lerp(s.sim.pos.x, d.x, 0.35);
+        s.sim.pos.z = THREE.MathUtils.lerp(s.sim.pos.z, d.z, 0.35);
+        if (typeof d.h === "number") s.sim.heading += shortestAngleDiff(s.sim.heading, d.h) * 0.35;
+      }
+    };
+    window.addEventListener("kinesis:peer-pos", onPeerPos);
+    const peerPosTimer = setInterval(() => {
+      if (propsRef.current.mode !== "wifi" || networkSession.getRole() !== "joiner") return;
+      const idx = getLocalPrimarySlotIdx();
+      const s = slots[idx];
+      if (!s || !s.active) return;
+      window.AndroidBridge?.sendNetworkPacket?.(JSON.stringify({ t: "pp", slot: idx, x: s.sim.pos.x, z: s.sim.pos.z, h: s.sim.heading }));
+    }, 100);
     window.KinesisGame = {
       version: GAME_VERSION,
       startMatch: (config) => {
@@ -6535,6 +6562,8 @@ const Viewport3D = ({
       clearTimeout(frameId);
       unsubHostSnap();
       const winObj = window;
+      clearInterval(peerPosTimer);
+      window.removeEventListener("kinesis:peer-pos", onPeerPos);
       if (winObj.KinesisGame?.getSnapshot === buildGameSnapshot) {
         delete winObj.KinesisGame;
       }
