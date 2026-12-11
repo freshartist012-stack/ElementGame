@@ -1329,6 +1329,8 @@ const Viewport3D = ({
     let nextRoundTimer = 0;
     let roundTimeRemaining = 0;
     let simAccumulator = 0;
+    let simTicks = 0;
+    let clockDriftTicks = 0;
     let snapshotBroadcastTimer = 0;
     const getLocalPrimarySlotIdx = () => {
       const pNow = propsRef.current;
@@ -1926,6 +1928,7 @@ const Viewport3D = ({
       }));
       return {
         tick: Math.round(elapsed * 60),
+        simTick: simTicks,
         version: GAME_VERSION,
         elapsed,
         round: currentRound,
@@ -1939,6 +1942,7 @@ const Viewport3D = ({
     };
     const applyGameSnapshot = (snap) => {
       if (!snap || !Array.isArray(snap.slots)) return;
+      if (typeof snap.simTick === "number") clockDriftTicks = snap.simTick - simTicks;
       for (let i = 0; i < Math.min(MAX_FIGHTERS, snap.slots.length); i++) {
         const src = snap.slots[i];
         const s = slots[i];
@@ -2000,6 +2004,8 @@ const Viewport3D = ({
       }
     };
     window.addEventListener("kinesis:peer-pos", onPeerPos);
+    const onMatchStartClock = () => { simTicks = 0; clockDriftTicks = 0; };
+    window.addEventListener("kinesis:match-start", onMatchStartClock);
     const peerPosTimer = setInterval(() => {
       if (propsRef.current.mode !== "wifi" || networkSession.getRole() !== "joiner") return;
       const idx = getLocalPrimarySlotIdx();
@@ -5174,13 +5180,24 @@ const Viewport3D = ({
       let fixedStepDt = simDt;
       if (isWifi) {
         const inSlowMo = hitStopTimer > 0 || koMoment.active || endlessKoSlowTimer > 0 || closeCallMoment.active;
-        if (!inSlowMo && simDt >= 0.0136 && simDt <= 0.0196 && Math.abs(simAccumulator + simDt - FIXED_SIM_DT) <= 3e-3) {
+        let clockScale = 1;
+        let maxSub = 2;
+        if (networkSession.getRole() === "joiner") {
+          if (clockDriftTicks > 6) {
+            clockScale = Math.min(1.25, 1 + clockDriftTicks / 120);
+            maxSub = 4;
+          } else if (clockDriftTicks < -6) {
+            clockScale = Math.max(0.3, 1 + clockDriftTicks / 60);
+          }
+        }
+        if (clockScale === 1 && !inSlowMo && simDt >= 0.0136 && simDt <= 0.0196 && Math.abs(simAccumulator + simDt - FIXED_SIM_DT) <= 3e-3) {
           simAccumulator = FIXED_SIM_DT;
         } else {
-          simAccumulator = Math.min(simAccumulator + simDt, FIXED_SIM_DT * 2);
+          simAccumulator = Math.min(simAccumulator + simDt * clockScale, FIXED_SIM_DT * maxSub);
         }
         substepsToRun = Math.floor(simAccumulator / FIXED_SIM_DT);
         simAccumulator -= substepsToRun * FIXED_SIM_DT;
+        simTicks += substepsToRun;
         fixedStepDt = FIXED_SIM_DT;
       } else {
         simAccumulator = 0;
@@ -5883,7 +5900,7 @@ const Viewport3D = ({
       }
       if (isWifi && networkSession.getRole() === "host") {
         snapshotBroadcastTimer += rawDt;
-        if (snapshotBroadcastTimer >= 0.25) {
+        if (snapshotBroadcastTimer >= 0.1) {
           snapshotBroadcastTimer = 0;
           networkSession.sendHostSnapshot(buildGameSnapshot());
         }
@@ -6564,6 +6581,7 @@ const Viewport3D = ({
       const winObj = window;
       clearInterval(peerPosTimer);
       window.removeEventListener("kinesis:peer-pos", onPeerPos);
+      window.removeEventListener("kinesis:match-start", onMatchStartClock);
       if (winObj.KinesisGame?.getSnapshot === buildGameSnapshot) {
         delete winObj.KinesisGame;
       }
