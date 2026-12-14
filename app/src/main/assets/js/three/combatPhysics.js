@@ -748,7 +748,7 @@ const _eWalls = [];
 const _reflectedToP = [];
 const _reflectedToE = [];
 const _tmpRedirectVel = new THREE.Vector3();
-function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attackerState, defenderState, consumedIds, vfx, setClashLabel) {
+function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attackerState, defenderState, consumedIds, vfx, setClashLabel, pushEvent) {
   for (let i = 0; i < offenses.length; i++) {
     const off = offenses[i];
     if (!off.isAreaPush && !off.isPersistentVortex && consumedIds.has(off.id)) continue;
@@ -796,6 +796,16 @@ function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attack
         vfx.spawnBlastFlash(off.pos.x, Math.max(0.4, off.pos.y), off.pos.z, getElementAccentHex(off.element), 1.6 + off.radius, 0.22);
         vfx.spawnShockRing(off.pos.x, off.pos.y * 0.5 + 0.25, off.pos.z, 14251782, 2.2);
         vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 12753761, 14, 5.2);
+        pushEvent?.({
+          kind: "clash",
+          fxKind: "wall_solid",
+          element: off.element,
+          hitStop: 0,
+          cameraShake: 0.08,
+          x: off.pos.x,
+          y: Math.max(0.4, off.pos.y),
+          z: off.pos.z
+        });
         break;
       }
       if (wall.kind === "fire_wall") {
@@ -808,12 +818,33 @@ function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attack
           vfx.spawnSteamCloud(off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 14, 1.55);
           vfx.spawnShockRing(off.pos.x, 0.5, off.pos.z, 15857145, 2.8);
           setClashLabel("STEAM VAPOR!");
+          pushEvent?.({
+            kind: "clash",
+            fxKind: "steam",
+            element: off.element,
+            label: "STEAM VAPOR!",
+            hitStop: 0,
+            cameraShake: 0.12,
+            x: off.pos.x,
+            y: Math.max(0.5, off.pos.y),
+            z: off.pos.z
+          });
         } else {
           attackerSys.consumeOffense(off.id);
           consumedIds.add(off.id);
           defenderSys.damageWall(wall.id, off.strength * 0.85);
           vfx.spawnBlastFlash(off.pos.x, Math.max(0.5, off.pos.y), off.pos.z, 16347926, 1.8, 0.22);
           vfx.spawnSparks(off.pos.x, off.pos.y, off.pos.z, 16347926, 12, 5.4);
+          pushEvent?.({
+            kind: "clash",
+            fxKind: "wall_fire",
+            element: off.element,
+            hitStop: 0,
+            cameraShake: 0.08,
+            x: off.pos.x,
+            y: Math.max(0.5, off.pos.y),
+            z: off.pos.z
+          });
         }
         break;
       }
@@ -826,6 +857,17 @@ function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attack
           vfx.spawnSteamCloud(off.pos.x, Math.max(0.6, off.pos.y), off.pos.z, 10, 1.25);
           vfx.spawnShockRing(off.pos.x, 0.6, off.pos.z, 8246268, 2);
           setClashLabel("FIRE EXTINGUISHED!");
+          pushEvent?.({
+            kind: "clash",
+            fxKind: "extinguish",
+            element: off.element,
+            label: "FIRE EXTINGUISHED!",
+            hitStop: 0,
+            cameraShake: 0.1,
+            x: off.pos.x,
+            y: Math.max(0.6, off.pos.y),
+            z: off.pos.z
+          });
           break;
         } else if (!attackerState.redirectedIds.has(off.id)) {
           attackerState.redirectedIds.add(off.id);
@@ -840,6 +882,17 @@ function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attack
           defenderSys.damageWall(wall.id, off.strength * 0.45);
           vfx.spawnShockRing(off.pos.x, 0.9, off.pos.z, 3718648, 1.8);
           setClashLabel("WATER REDIRECT!");
+          pushEvent?.({
+            kind: "clash",
+            fxKind: "redirect_water",
+            element: off.element,
+            label: "WATER REDIRECT!",
+            hitStop: 0,
+            cameraShake: 0.08,
+            x: off.pos.x,
+            y: 0.9,
+            z: off.pos.z
+          });
           break;
         }
       }
@@ -857,19 +910,33 @@ function handleWallsVsOffenses(offenses, attackerSys, walls, defenderSys, attack
           defenderSys.damageWall(wall.id, off.strength * 0.42);
           vfx.spawnShockRing(off.pos.x, 0.9, off.pos.z, 14742270, 2);
           setClashLabel("WIND DEFLECT!");
+          pushEvent?.({
+            kind: "clash",
+            fxKind: "redirect_air",
+            element: off.element,
+            label: "WIND DEFLECT!",
+            hitStop: 0,
+            cameraShake: 0.08,
+            x: off.pos.x,
+            y: 0.9,
+            z: off.pos.z
+          });
           break;
         }
       }
     }
   }
 }
-function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys, playerWaterSys, playerFireSys, playerAirSys, playerState, enemyPos, enemyAirY, enemyElement, enemySys, enemyWaterSys, enemyFireSys, enemyAirSys, enemyState, vfx, dt = 0.016, playerEarthSys, enemyEarthSys) {
+const _combatEventsScratch = [];
+function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys, playerWaterSys, playerFireSys, playerAirSys, playerState, enemyPos, enemyAirY, enemyElement, enemySys, enemyWaterSys, enemyFireSys, enemyAirSys, enemyState, vfx, dt = 0.016, playerEarthSys, enemyEarthSys, collectEvents = false) {
   _pOffenses.length = 0;
   _eOffenses.length = 0;
   _pWalls.length = 0;
   _eWalls.length = 0;
   _reflectedToP.length = 0;
   _reflectedToE.length = 0;
+  if (collectEvents) _combatEventsScratch.length = 0;
+  const pushNetEvent = collectEvents ? (ev) => _combatEventsScratch.push(ev) : void 0;
   playerSys.collectOffenses(_pOffenses);
   playerSys.collectWalls(_pWalls);
   if (playerEarthSys && playerEarthSys !== playerSys) {
@@ -949,8 +1016,8 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
   };
   applyTornadoVortex(playerAirSys, _eOffenses, enemySys, consumedE, enemyPos, enemyAirY, enemyState);
   applyTornadoVortex(enemyAirSys, _pOffenses, playerSys, consumedP, playerPos, playerAirY, playerState);
-  handleWallsVsOffenses(_pOffenses, playerSys, _eWalls, enemySys, playerState, enemyState, consumedP, vfx, setClashLabel);
-  handleWallsVsOffenses(_eOffenses, enemySys, _pWalls, playerSys, enemyState, playerState, consumedE, vfx, setClashLabel);
+  handleWallsVsOffenses(_pOffenses, playerSys, _eWalls, enemySys, playerState, enemyState, consumedP, vfx, setClashLabel, pushNetEvent);
+  handleWallsVsOffenses(_eOffenses, enemySys, _pWalls, playerSys, enemyState, playerState, consumedE, vfx, setClashLabel, pushNetEvent);
   for (let i = 0; i < _pOffenses.length; i++) {
     const po = _pOffenses[i];
     if (po.isAreaPush || consumedP.has(po.id)) continue;
@@ -998,6 +1065,17 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
           }
         }
         hitStop = Math.max(hitStop, 0.048);
+        pushNetEvent?.({
+          kind: "clash",
+          fxKind: "steam",
+          element: "fire",
+          label: "STEAM CLASH!",
+          hitStop: 0.048,
+          cameraShake: 0.22,
+          x: mx,
+          y: my,
+          z: mz
+        });
       } else {
         vfx.spawnBlastFlash(mx, my, mz, 16774064, 2.6, 0.28);
         vfx.spawnShockRing(mx, my, mz, 16774064, 3.4);
@@ -1025,6 +1103,17 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
           }
         }
         hitStop = Math.max(hitStop, 0.03);
+        pushNetEvent?.({
+          kind: "clash",
+          fxKind: "clash",
+          element: po.element,
+          label: "ELEMENTAL CLASH!",
+          hitStop: 0.03,
+          cameraShake: 0.19,
+          x: mx,
+          y: my,
+          z: mz
+        });
       }
     }
   }
@@ -1056,7 +1145,7 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
   };
   checkFireOnWaterAndExtinguish(_pOffenses);
   checkFireOnWaterAndExtinguish(_eOffenses);
-  const checkGroundFireBurn = (pos, airY, el, st) => {
+  const checkGroundFireBurn = (pos, airY, el, st, victimSide) => {
     if (el === "fire" || st.ko || st.reaction !== "none" || st.groundBurnCooldown > 0 || airY > 0.72) return;
     const f1 = playerFireSys.getNearestActiveGroundFire?.(pos.x, pos.z);
     const f2 = enemyFireSys.getNearestActiveGroundFire?.(pos.x, pos.z);
@@ -1066,11 +1155,25 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
       st.ko = st.hp <= 0;
       (f1 && f1.dist < 0.88 ? playerFireSys : enemyFireSys).notifyFireImpact?.(0.48, false, pos.x, airY + 0.35, pos.z, 0, 0, 0, true);
       vfx.spawnSparks(pos.x, airY + 0.35, pos.z, 16347926, 6, 3.2);
+      pushNetEvent?.({
+        kind: "hit",
+        attackerSide: victimSide === "player" ? "enemy" : "player",
+        victimSide,
+        hitKind: "burn",
+        element: "fire",
+        damage: 4,
+        launch: false,
+        hitStop: 0,
+        cameraShake: 0,
+        x: pos.x,
+        y: airY + 0.35,
+        z: pos.z
+      });
     }
   };
-  checkGroundFireBurn(playerPos, playerAirY, playerElement, playerState);
-  checkGroundFireBurn(enemyPos, enemyAirY, enemyElement, enemyState);
-  const applyOffensesToTarget = (offenses, attackerState, attackerSys, targetPos, targetAirY, targetElement, targetState, consumedIds, skipRedirectedCheck = true) => {
+  checkGroundFireBurn(playerPos, playerAirY, playerElement, playerState, "player");
+  checkGroundFireBurn(enemyPos, enemyAirY, enemyElement, enemyState, "enemy");
+  const applyOffensesToTarget = (offenses, attackerState, attackerSys, targetPos, targetAirY, targetElement, targetState, consumedIds, skipRedirectedCheck = true, attackerSide = "player", victimSide = "enemy") => {
     if (targetState.ko) return;
     const targetCenterY = targetAirY + 0.95;
     const bodyRadius = 0.44;
@@ -1190,18 +1293,38 @@ function resolveElementalCombat(playerPos, playerAirY, playerElement, playerSys,
         vfx.spawnShockRing(targetPos.x, targetAirY + 0.08, targetPos.z, 16777215, 3.2);
       }
       vfx.spawnSparks(targetPos.x, targetCenterY, targetPos.z, fxColor, shouldLaunch ? 20 : 12, shouldLaunch ? 6.8 : 4.6);
+      pushNetEvent?.({
+        kind: "hit",
+        attackerSide,
+        victimSide,
+        hitKind: "bending",
+        element: o.element,
+        damage: dmg,
+        launch: shouldLaunch,
+        hitStop: shouldLaunch ? 0.055 : 0.032,
+        cameraShake: shouldLaunch ? 0.28 : 0.15,
+        x: targetPos.x,
+        y: targetCenterY,
+        z: targetPos.z
+      });
       break;
     }
   };
-  applyOffensesToTarget(_pOffenses, playerState, playerSys, enemyPos, enemyAirY, enemyElement, enemyState, consumedP, true);
-  applyOffensesToTarget(_eOffenses, enemyState, enemySys, playerPos, playerAirY, playerElement, playerState, consumedE, true);
+  applyOffensesToTarget(_pOffenses, playerState, playerSys, enemyPos, enemyAirY, enemyElement, enemyState, consumedP, true, "player", "enemy");
+  applyOffensesToTarget(_eOffenses, enemyState, enemySys, playerPos, playerAirY, playerElement, playerState, consumedE, true, "enemy", "player");
   if (_reflectedToP.length > 0) {
-    applyOffensesToTarget(_reflectedToP, playerState, playerSys, playerPos, playerAirY, playerElement, playerState, consumedP, false);
+    applyOffensesToTarget(_reflectedToP, playerState, playerSys, playerPos, playerAirY, playerElement, playerState, consumedP, false, "player", "player");
   }
   if (_reflectedToE.length > 0) {
-    applyOffensesToTarget(_reflectedToE, enemyState, enemySys, enemyPos, enemyAirY, enemyElement, enemyState, consumedE, false);
+    applyOffensesToTarget(_reflectedToE, enemyState, enemySys, enemyPos, enemyAirY, enemyElement, enemyState, consumedE, false, "enemy", "enemy");
   }
-  return { hitStop, cameraShake, clashLabel, closeCall };
+  return {
+    hitStop,
+    cameraShake,
+    clashLabel,
+    closeCall,
+    events: collectEvents && _combatEventsScratch.length > 0 ? _combatEventsScratch : void 0
+  };
 }
 const _meleeWallsScratch = [];
 const _segAB = new THREE.Vector3();
@@ -1247,7 +1370,12 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
         hitWall: true,
         hitStop: comboStep === 2 ? 0.05 : 0.032,
         cameraShake: comboStep === 2 ? 0.13 : 0.07,
-        closeCall: null
+        closeCall: null,
+        damage: chipDmg,
+        launch: false,
+        contactX: cx,
+        contactY: limbCurPos.y,
+        contactZ: cz
       };
     }
   }
@@ -1383,7 +1511,12 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
       hitStop: 0.088 + (isCounterHit ? 0.024 : 0),
       cameraShake: 0.29 + (isCounterHit ? 0.05 : 0),
       closeCall: null,
-      counterHit: isCounterHit
+      counterHit: isCounterHit,
+      damage: dmg,
+      launch: true,
+      contactX,
+      contactY,
+      contactZ
     };
   }
   defenderState.reaction = "hitstun";
@@ -1403,7 +1536,12 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
     hitStop: (isHeavyStep ? 0.07 : comboStep === 1 ? 0.056 : 0.044) + (isCounterHit ? 0.024 : 0),
     cameraShake: (isHeavyStep ? 0.2 : comboStep === 1 ? 0.15 : 0.11) + (isCounterHit ? 0.05 : 0),
     closeCall: null,
-    counterHit: isCounterHit
+    counterHit: isCounterHit,
+    damage: dmg,
+    launch: false,
+    contactX,
+    contactY,
+    contactZ
   };
 }
 class EnemyAIController {

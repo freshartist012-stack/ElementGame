@@ -658,6 +658,12 @@ class TrapSystem {
   isActive() {
     return this.stage !== "idle";
   }
+  getStage() {
+    return this.stage;
+  }
+  getTrapElement() {
+    return this.trapElement;
+  }
   isFighterLocked(side) {
     return (this.stage === "post_hit_open" || this.stage === "trapped") && this.victimSide === side || (this.stage === "charging_bolt" || this.stage === "post_hit_open") && this.casterSide === side;
   }
@@ -1233,6 +1239,254 @@ class TrapSystem {
     out.vy = 0;
     out.vz = 0;
     return true;
+  }
+  triggerJoinerVisual(casterSlotIdx, victimSlotIdx, caster, target, envWaterSys, vfx) {
+    this.casterSide = casterSlotIdx === 0 ? "player" : "enemy";
+    this.victimSide = victimSlotIdx === 0 ? "player" : "enemy";
+    this.casterSlot = casterSlotIdx;
+    this.victimSlot = victimSlotIdx;
+    this.trapElement = caster.element;
+    this.stageElapsed = 0;
+    this.breakProgress = 0;
+    this.breakPulse = 0;
+    this.breakTapCount = 0;
+    this.projRedirected = false;
+    if (caster.element === "fire") {
+      this.stage = "charging_bolt";
+      vfx.spawnShockRing(caster.pos.x, caster.airY + 0.9, caster.pos.z, 8246268, 2);
+    } else {
+      this.launchInitiationProjectile(caster, target, envWaterSys, vfx, true);
+    }
+  }
+  triggerJoinerBolt(caster, target, envWaterSys, vfx) {
+    this.lightningPool.group.visible = false;
+    this.launchInitiationProjectile(caster, target, envWaterSys, vfx, true);
+  }
+  applyJoinerImpact(casterSlotIdx, victimSlotIdx, element, victimPos, victimAirY, vfx) {
+    this.casterSlot = casterSlotIdx;
+    this.victimSlot = victimSlotIdx;
+    this.trapElement = element;
+    this.stage = "post_hit_open";
+    this.stageElapsed = 0;
+    this.postHitDuration = getPostHitOpenDuration(element);
+    this.breakProgress = 0;
+    this.breakPulse = 0;
+    this.breakTapCount = 0;
+    this.projGroup.visible = false;
+    this.lightningPool.group.visible = false;
+    const fxColor = getTrapElementColor(element);
+    vfx.spawnShockRing(victimPos.x, victimAirY + 0.72, victimPos.z, fxColor, 2.4);
+    vfx.spawnSparks(victimPos.x, victimAirY + 0.85, victimPos.z, fxColor, 12, 4.8);
+  }
+  applyJoinerTap(element, victimPos, victimAirY, vfx) {
+    this.breakPulse = 1;
+    const fxHex = getTrapElementColor(element);
+    if (element === "earth") {
+      this.spawnEarthRockDebris(victimPos, victimAirY, 4, false);
+    }
+    vfx.spawnSparks(victimPos.x, victimAirY + 1.05, victimPos.z, fxHex, 6, 4.2);
+    vfx.spawnShockRing(victimPos.x, victimAirY + 0.8, victimPos.z, 16777215, 1.25);
+  }
+  applyJoinerBreak(element, victimPos, victimAirY, brokenFree, vfx) {
+    const fxHex = getTrapElementColor(element);
+    if (element === "earth") {
+      this.spawnEarthRockDebris(victimPos, victimAirY, 16, true);
+    }
+    vfx.spawnShockRing(victimPos.x, victimAirY + 0.9, victimPos.z, brokenFree ? 16777215 : fxHex, 3.1);
+    vfx.spawnSparks(victimPos.x, victimAirY + 1, victimPos.z, brokenFree ? 16777215 : fxHex, 18, 6.2);
+    this.stage = "idle";
+    this.casterSide = null;
+    this.victimSide = null;
+    this.casterSlot = -1;
+    this.victimSlot = -1;
+    this.hideAllActiveVisuals();
+  }
+  updateJoinerMirror(dt, getParticipant, puppetVictimSlot, puppetTrappedBy, puppetBreakProgress, puppetBreakPulse) {
+    this.updateEarthDebris(dt);
+    const camOut = {
+      active: false,
+      focusPos: this.camFocusPos,
+      camPos: this.camTargetPos,
+      fov: 42
+    };
+    if (puppetVictimSlot >= 0 && puppetTrappedBy) {
+      if (this.stage === "idle" || this.stage === "projectile" || this.stage === "charging_bolt") {
+        this.stage = "trapped";
+        this.stageElapsed = 0;
+      }
+      this.victimSlot = puppetVictimSlot;
+      this.trapElement = puppetTrappedBy;
+      this.breakProgress = puppetBreakProgress;
+      this.breakPulse = Math.max(this.breakPulse, puppetBreakPulse);
+    }
+    if (this.stage === "idle") {
+      this.hideAllActiveVisuals();
+      return camOut;
+    }
+    if (this.breakPulse > 0) {
+      this.breakPulse = Math.max(0, this.breakPulse - dt * 2.9);
+    }
+    const caster = getParticipant(this.casterSlot >= 0 ? this.casterSlot : 0);
+    const victim = getParticipant(this.victimSlot >= 0 ? this.victimSlot : 1);
+    if (!caster || !victim) {
+      this.hideAllActiveVisuals();
+      return camOut;
+    }
+    this.stageElapsed += dt;
+    if (this.sourceSurgeActive) {
+      this.sourceSurgeAge += dt;
+      if (this.sourceSurgeAge >= 0.56) {
+        this.sourceSurgeActive = false;
+        this.srcStreamGroup.visible = false;
+      } else {
+        this.srcStreamGroup.visible = true;
+        const p = this.sourceSurgeAge / 0.56;
+        for (let i = 0; i < this.srcOrbs.length; i++) {
+          const t = Math.max(0, Math.min(1, p * 1.25 - i * 0.08));
+          const x = THREE.MathUtils.lerp(this.sourceSurgePos.x, caster.pos.x, t);
+          const z = THREE.MathUtils.lerp(this.sourceSurgePos.z, caster.pos.z, t);
+          const y = THREE.MathUtils.lerp(this.sourceSurgePos.y + 0.15, caster.airY + 1.15, t) + Math.sin(t * Math.PI) * 0.72;
+          this.srcOrbs[i].position.set(x, y, z);
+          this.srcOrbs[i].scale.setScalar(0.65 + Math.sin(t * Math.PI) * 0.55);
+        }
+      }
+    } else {
+      this.srcStreamGroup.visible = false;
+    }
+    if (this.stage === "charging_bolt") {
+      this.lightningPool.group.visible = true;
+      this.lightningPool.beginFrame();
+      caster.rig.leftHandAnchor.getWorldPosition(_tmpStart);
+      caster.rig.rightHandAnchor.getWorldPosition(_tmpEnd);
+      const tickSeed = Math.floor(this.stageElapsed * 28);
+      this.lightningPool.addBolt(_tmpStart, _tmpEnd, 7, 0.24, tickSeed + 1, true);
+      _tmpP0.set(caster.pos.x, caster.airY + 1.18, caster.pos.z);
+      this.lightningPool.addBolt(_tmpStart, _tmpP0, 5, 0.18, tickSeed + 17, false);
+      this.lightningPool.addBolt(_tmpEnd, _tmpP0, 5, 0.18, tickSeed + 31, false);
+      this.lightningPool.commit();
+      _tmpDir.set(Math.sin(caster.heading), 0, Math.cos(caster.heading));
+      _tmpSide.crossVectors(_tmpDir, _tmpUp).normalize();
+      this.camFocusPos.set(caster.pos.x, caster.airY + 1.18, caster.pos.z);
+      this.camTargetPos.set(
+        caster.pos.x + _tmpDir.x * 2.55 + _tmpSide.x * 1.25,
+        caster.airY + 1.15,
+        caster.pos.z + _tmpDir.z * 2.55 + _tmpSide.z * 1.25
+      );
+      camOut.active = true;
+      camOut.fov = 39;
+      if (this.stageElapsed >= TRAP_CHARGE_BOLT_SEC + 0.35) {
+        this.stage = "idle";
+        this.hideAllActiveVisuals();
+      }
+      return camOut;
+    }
+    if (this.stage === "projectile") {
+      this.projAge += dt;
+      this.projPos.addScaledVector(this.projVel, dt);
+      const isBolt = this.trapElement === "fire";
+      const fxColor = getTrapElementColor(this.trapElement);
+      if (isBolt) {
+        this.projGroup.visible = true;
+        this.projGroup.position.copy(this.projPos);
+        this.projCoreMesh.visible = false;
+        this.projRingMesh.visible = false;
+        this.fireCoreGlowMesh.visible = true;
+        this.fireCoreGlowMesh.scale.setScalar(0.85 + Math.sin(this.projAge * 45) * 0.25);
+        _tmpDir.copy(this.projVel).normalize();
+        _tmpStart.copy(this.projPos).addScaledVector(_tmpDir, -1.95);
+        _tmpEnd.copy(this.projPos).addScaledVector(_tmpDir, 0.35);
+        this.lightningPool.group.visible = true;
+        this.lightningPool.beginFrame();
+        const seed = Math.floor(this.projAge * 36);
+        this.lightningPool.addBolt(_tmpStart, _tmpEnd, 9, 0.28, seed + 5, true);
+        this.lightningPool.addBolt(_tmpStart, _tmpEnd, 8, 0.22, seed + 53, true);
+        this.lightningPool.commit();
+      } else {
+        this.lightningPool.group.visible = false;
+        this.projGroup.visible = true;
+        this.projGroup.position.copy(this.projPos);
+        this.projCoreMesh.visible = true;
+        this.projRingMesh.visible = true;
+        this.fireCoreGlowMesh.visible = false;
+        this.projCoreMat.color.setHex(fxColor);
+        this.projCoreMat.emissive.setHex(fxColor);
+        this.projRingMat.color.setHex(fxColor);
+        this.projCoreMesh.rotation.set(this.projAge * 7, this.projAge * 10, 0);
+        this.projRingMesh.rotation.set(Math.PI * 0.5, this.projAge * 11, this.projAge * 5);
+      }
+      if (this.projAge >= this.projMaxAge + 0.25) {
+        this.stage = "idle";
+        this.hideAllActiveVisuals();
+      }
+      return camOut;
+    }
+    this.projGroup.visible = false;
+    if (this.stage === "post_hit_open") {
+      const openP = Math.min(1, this.stageElapsed / Math.max(0.1, this.postHitDuration));
+      this.renderElementTrapVisuals(caster, victim, openP, true);
+      _tmpDir.subVectors(victim.pos, caster.pos);
+      _tmpDir.y = 0;
+      if (_tmpDir.lengthSq() < 1e-4) _tmpDir.set(Math.sin(caster.heading), 0, Math.cos(caster.heading));
+      _tmpDir.normalize();
+      _tmpSide.crossVectors(_tmpDir, _tmpUp).normalize();
+      if (this.trapElement === "earth") {
+        const midWeight = THREE.MathUtils.smoothstep(openP, 0.15, 0.85);
+        this.camFocusPos.lerpVectors(
+          _tmpStart.set(caster.pos.x, caster.airY + 0.95, caster.pos.z),
+          _tmpEnd.set(victim.pos.x, victim.airY + 0.65, victim.pos.z),
+          midWeight * 0.72
+        );
+        const camMidX = (caster.pos.x + victim.pos.x) * 0.5;
+        const camMidZ = (caster.pos.z + victim.pos.z) * 0.5;
+        this.camTargetPos.set(
+          camMidX + _tmpSide.x * 4.2 - _tmpDir.x * 1.4,
+          Math.max(1.2, Math.max(caster.airY, victim.airY) + 1.55),
+          camMidZ + _tmpSide.z * 4.2 - _tmpDir.z * 1.4
+        );
+        camOut.active = true;
+        camOut.fov = 42;
+      } else {
+        const fy = this.trapElement === "water" ? victim.airY + 0.9 + openP * 0.5 : this.trapElement === "air" ? victim.airY + 1.45 : victim.airY + 0.95;
+        this.camFocusPos.set(victim.pos.x, fy, victim.pos.z);
+        this.camTargetPos.set(
+          victim.pos.x - _tmpDir.x * 2.8 + _tmpSide.x * 1.85,
+          Math.max(0.85, fy + 0.18),
+          victim.pos.z - _tmpDir.z * 2.8 + _tmpSide.z * 1.85
+        );
+        camOut.active = true;
+        camOut.fov = 40;
+      }
+      if (this.stageElapsed >= this.postHitDuration) {
+        this.stage = "trapped";
+        this.stageElapsed = 0;
+      }
+      return camOut;
+    }
+    if (this.stage === "trapped") {
+      this.renderElementTrapVisuals(caster, victim, 1, false);
+      _tmpDir.subVectors(victim.pos, caster.pos);
+      _tmpDir.y = 0;
+      if (_tmpDir.lengthSq() < 1e-4) _tmpDir.set(Math.sin(caster.heading), 0, Math.cos(caster.heading));
+      _tmpDir.normalize();
+      _tmpSide.crossVectors(_tmpDir, _tmpUp).normalize();
+      const targetFocusY = this.trapElement === "air" ? victim.airY + 1.48 : this.trapElement === "water" ? victim.airY + 1.38 : victim.airY + 0.94;
+      const orbitAngle = Math.sin(this.stageElapsed * 0.62) * 0.35;
+      const camSide = 1.85 + orbitAngle * 0.85;
+      const camBack = this.trapElement === "air" ? 2.25 : 2.75;
+      this.camFocusPos.set(victim.pos.x, targetFocusY, victim.pos.z);
+      this.camTargetPos.set(
+        victim.pos.x - _tmpDir.x * camBack + _tmpSide.x * camSide,
+        Math.max(0.75, targetFocusY + (this.trapElement === "earth" ? 0.34 : 0.16)),
+        victim.pos.z - _tmpDir.z * camBack + _tmpSide.z * camSide
+      );
+      camOut.active = true;
+      camOut.fov = this.trapElement === "air" ? 37 : 41;
+      if (!puppetTrappedBy && this.stageElapsed > TRAP_MAX_DURATION + 0.5) {
+        this.stage = "idle";
+        this.hideAllActiveVisuals();
+      }
+    }
+    return camOut;
   }
   dispose() {
     for (let i = 0; i < this.geometries.length; i++) this.geometries[i].dispose();

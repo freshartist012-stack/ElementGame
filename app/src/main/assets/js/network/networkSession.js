@@ -98,6 +98,8 @@ class NetworkSession {
     __publicField(this, "heartbeatTimer", null);
     __publicField(this, "lastInputSentAt", 0);
     __publicField(this, "lastSentContinuousKey", "");
+    __publicField(this, "lastSentInputSeq", 0);
+    __publicField(this, "lastRemoteInputSeq", [-1, -1, -1, -1]);
     const bridge = getBridge();
     try {
       const mode = bridge?.getSessionMode?.();
@@ -527,23 +529,51 @@ class NetworkSession {
       }
       return;
     }
+    if (t === "pause_req") {
+      const peerId = String(msg.peerId ?? msg.fromPeerId ?? "");
+      const peer = this.peers.find((p) => p.peerId === peerId && p.connected);
+      if (!peer) return;
+      const slot = Number.isInteger(Number(msg.slot)) ? Number(msg.slot) : peer.slot;
+      const wantPause = Boolean(msg.wantPause);
+      for (const fn of this.eventListeners) {
+        fn({
+          kind: "pause_req",
+          data: {
+            peerId,
+            slot,
+            name: peer.name || `Player ${slot + 1}`,
+            wantPause
+          }
+        });
+      }
+      return;
+    }
     if (t === "i") {
       const slot = Number(msg.slot);
       const input = msg.input;
       if (Number.isInteger(slot) && slot >= 0 && slot < 4 && input) {
-        this.pushRemoteInput(slot, input);
-        if (this.peers.filter((p) => !p.isHost && p.connected).length > 1) {
-          this.sendPacket({ t: "ri", slot, input });
+        const inputSeq = typeof msg.inputSeq === "number" ? msg.inputSeq : Number(msg.seq);
+        if (Number.isFinite(inputSeq)) {
+          if (inputSeq <= this.lastRemoteInputSeq[slot]) {
+            return;
+          }
+          this.lastRemoteInputSeq[slot] = inputSeq;
         }
+        this.pushRemoteInput(slot, input);
       }
     }
   }
   handlePacketAsJoiner(t, msg) {
-    if (t === "i" || t === "ri") {
-      const slot = Number(msg.slot);
-      const input = msg.input;
-      if (Number.isInteger(slot) && slot >= 0 && slot < 4 && slot !== this.localSlot && input) {
-        this.pushRemoteInput(slot, input);
+    if (t === "pause_res") {
+      if (msg.toPeerId && msg.toPeerId !== this.localPeerId) return;
+      for (const fn of this.eventListeners) {
+        fn({
+          kind: "pause_res",
+          data: {
+            accepted: Boolean(msg.accepted),
+            paused: Boolean(msg.paused)
+          }
+        });
       }
       return;
     }
@@ -836,6 +866,31 @@ class NetworkSession {
     }
     this.sendPacket({ t: "ev", kind, data });
   }
+  sendHostCombatEvent(kind, data) {
+    if (this.role !== "host") return;
+    this.sendPacket({ t: "ev", kind, data });
+  }
+  respondToJoinerPause(peerId, accept, pausedNow) {
+    if (this.role !== "host") return;
+    this.sendPacket({
+      t: "pause_res",
+      toPeerId: peerId,
+      accepted: accept,
+      paused: pausedNow
+    });
+    if (accept) {
+      this.sendHostMatchEvent(pausedNow ? "pause" : "resume", { paused: pausedNow });
+    }
+  }
+  sendJoinerPauseRequest(wantPause) {
+    if (this.role !== "joiner") return;
+    this.sendPacket({
+      t: "pause_req",
+      peerId: this.localPeerId,
+      slot: this.localSlot,
+      wantPause
+    });
+  }
   // --- Joiner Lobby Actions (element + ready ONLY) ---
   sendJoinerPickElement(element) {
     if (this.role === "host") {
@@ -883,10 +938,10 @@ class NetworkSession {
     return {
       slots: this.config.slots.map((s, idx) => {
         let control = "ai";
-        if (idx === resolvedLocalSlot) { // ME_FIRST
-          control = "p1";
-        } else if (s.isCpu || !s.peerId && idx > 0) {
+        if (s.isCpu || !s.peerId && idx > 0) {
           control = "ai";
+        } else if (idx === resolvedLocalSlot) {
+          control = "p1";
         } else {
           control = "remote";
         }
@@ -912,7 +967,7 @@ class NetworkSession {
   }
   // --- Gameplay Input & Snapshot Sync ---
   sendInputFrame(slotOrInput, maybeInput) {
-    if (this.role === "offline_solo") return;
+    if (this.role !== "joiner") return;
     const slot = typeof slotOrInput === "number" ? slotOrInput : this.localSlot;
     const inputPayload = typeof slotOrInput === "number" ? maybeInput : slotOrInput;
     if (!inputPayload) return;
@@ -927,6 +982,7 @@ class NetworkSession {
     this.sendPacket({
       t: "i",
       slot,
+      inputSeq: ++this.lastSentInputSeq,
       input: inputPayload
     });
   }
@@ -945,7 +1001,9 @@ class NetworkSession {
     this.clearRemoteInputs();
   }
   clearRemoteInputs() {
-    for (const q of this.remoteQueues) {
+    for (let i = 0; i < this.remoteQueues.length; i++) {
+      const q = this.remoteQueues[i];
+      this.lastRemoteInputSeq[i] = -1;
       q.latest = createEmptyControllerInput();
       q.pendingJump = false;
       q.pendingDodge = 0;

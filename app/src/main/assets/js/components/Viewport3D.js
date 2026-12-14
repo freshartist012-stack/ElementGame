@@ -140,6 +140,9 @@ const _slotCtrlMoveDirs = [
   new THREE.Vector3()
 ];
 const _stepZeroDir = new THREE.Vector3(0, 0, 0);
+const _evPosTmp = new THREE.Vector3();
+const _evAimTmp = new THREE.Vector3();
+const _evOffensesScratch = [];
 const _zeroCtrlTemplate = {
   analog: { x: 0, y: 0 },
   jump: false,
@@ -1329,9 +1332,20 @@ const Viewport3D = ({
     let nextRoundTimer = 0;
     let roundTimeRemaining = 0;
     let simAccumulator = 0;
-    let simTicks = 0;
-    let clockDriftTicks = 0;
     let snapshotBroadcastTimer = 0;
+    let pausedSnapshotBroadcastTimer = 0;
+    let prevHostPausedSent = null;
+    const wifiSnapBuffer = [];
+    const wifiPuppetRideModes = ["none", "none", "none", "none"];
+    const wifiPuppetGroundFloors = [0, 0, 0, 0];
+    const wifiPuppetTrappedBy = [null, null, null, null];
+    const wifiPuppetTrapBreak = [0, 0, 0, 0];
+    const wifiPuppetBreakPulses = [0, 0, 0, 0];
+    const wifiPuppetSprintBurstDone = [false, false, false, false];
+    const wifiPuppetSprintVfxAcc = [0, 0, 0, 0];
+    let prevHostTrapStage = "idle";
+    let prevHostTrapTapCount = 0;
+    let wifiPuppetTrapCutscene = false;
     const getLocalPrimarySlotIdx = () => {
       const pNow = propsRef.current;
       if (pNow.mode === "wifi") {
@@ -1714,12 +1728,20 @@ const Viewport3D = ({
           refMap[Number(k)].descendHeld = false;
         }
       }
+      prevHostTrapStage = "idle";
+      prevHostTrapTapCount = 0;
       if (totalRounds > 1) {
         clashBannerText = `ROUND ${currentRound}`;
         clashBannerTimer = 1.35;
       } else {
         clashBannerText = null;
         clashBannerTimer = 0;
+      }
+      if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+        networkSession.sendHostCombatEvent("round_start", {
+          round: currentRound,
+          totalRounds
+        });
       }
     };
     const triggerReset = (targetMode) => {
@@ -1754,6 +1776,21 @@ const Viewport3D = ({
       roundTimeRemaining = cfg?.timeLimitSec ?? 0;
       simAccumulator = 0;
       snapshotBroadcastTimer = 0;
+      pausedSnapshotBroadcastTimer = 0;
+      prevHostPausedSent = null;
+      wifiSnapBuffer.length = 0;
+      wifiPuppetTrapCutscene = false;
+      prevHostTrapStage = "idle";
+      prevHostTrapTapCount = 0;
+      for (let wi = 0; wi < MAX_FIGHTERS; wi++) {
+        wifiPuppetRideModes[wi] = "none";
+        wifiPuppetGroundFloors[wi] = 0;
+        wifiPuppetTrappedBy[wi] = null;
+        wifiPuppetTrapBreak[wi] = 0;
+        wifiPuppetBreakPulses[wi] = 0;
+        wifiPuppetSprintBurstDone[wi] = false;
+        wifiPuppetSprintVfxAcc[wi] = 0;
+      }
       duelCamYawOffset = 0;
       duelCamPitchOffset = 0;
       for (let i = 0; i < MAX_FIGHTERS; i++) {
@@ -1916,19 +1953,126 @@ const Viewport3D = ({
       );
     };
     triggerReset(propsRef.current.mode);
+    const getSlotResolvedRideMode = (s) => {
+      if (s.control === "remote") return s.remoteRideMode;
+      if (s.gpRideMode !== "none") return s.gpRideMode;
+      const pCur = propsRef.current;
+      if (s.control === "p1" && pCur.mode !== "multiplayer") return pCur.rideMode;
+      if (s.control === "p2" && p2KbRideMode !== "none") return p2KbRideMode;
+      const pNum = s.control === "p1" ? 1 : s.control === "p2" ? 2 : s.control === "p3" ? 3 : 4;
+      return s.control !== "ai" ? pCur.playerInputsRef?.current?.[pNum]?.rideMode ?? "none" : "none";
+    };
+    const getSlotActionName = (s, trapped, trapCasting) => {
+      if (s.sim.combat.ko) return "ko";
+      if (s.sim.combat.reaction !== "none") return "reaction";
+      if (trapped) return "trapped";
+      if (trapCasting) return "trap_cast";
+      if (s.sim.dodgeActive) return "dodge";
+      if (s.sim.flipActive) return "flip";
+      if (s.sim.activeAttack) return "attack";
+      if (s.sim.meleeKind) return "melee";
+      if (s.sim.specialPoseTimer > 0) return "special";
+      if (s.sim.chargingType !== null) return "charge";
+      if (s.sim.rockRideBlend > 0.35) return "ride";
+      if (s.sim.smoothedMag > 0.08) return "move";
+      return "idle";
+    };
     const buildGameSnapshot = () => {
-      const snapSlots = slots.map((s) => ({
-        slot: s.index,
-        x: s.sim.pos.x,
-        z: s.sim.pos.z,
-        heading: s.sim.heading,
-        hp: Math.round(s.sim.combat.hp * 100) / 100,
-        energy: Math.round(s.sim.combat.energy * 100) / 100,
-        ko: s.sim.combat.ko
-      }));
+      const pCur = propsRef.current;
+      const snapSlots = slots.map((s) => {
+        const isSpecFlight = Boolean(s.sim.wasSpecialFlight);
+        const trackedH = isSpecFlight ? s.sim.flightAlt : Math.max(s.sim.jumpY, s.sim.currentRideLift);
+        const groundFl = getCombinedRaisedFloorAt(
+          s.sim.pos.x,
+          s.sim.pos.z,
+          s.sim.jumpY,
+          s.element === "earth" && isSpecFlight ? s.index : -1
+        );
+        const trappedVictim = lastTrapOut.victimHeld && lastTrapOut.victimSlot === s.index;
+        const trapCasterAct = lastTrapOut.casterSlot === s.index && (lastTrapOut.stage === "charging_bolt" || lastTrapOut.stage === "projectile" || lastTrapOut.stage === "post_hit_open" || lastTrapOut.stage === "trapped");
+        const trappedBy = lastTrapOut.stage === "trapped" && lastTrapOut.victimSlot === s.index ? lastTrapOut.trapElement : null;
+        return {
+          slot: s.index,
+          x: s.sim.pos.x,
+          y: trackedH,
+          z: s.sim.pos.z,
+          heading: s.sim.heading,
+          vx: s.lastDynVelX,
+          vy: s.lastDynVelY,
+          vz: s.lastDynVelZ,
+          hp: Math.round(s.sim.combat.hp * 100) / 100,
+          maxHp: s.sim.combat.maxHp,
+          energy: Math.round(s.sim.combat.energy * 100) / 100,
+          maxEnergy: s.sim.combat.maxEnergy,
+          ko: s.sim.combat.ko,
+          reaction: s.sim.combat.reaction,
+          reactionAge: s.sim.combat.reactionAge,
+          reactionDuration: s.sim.combat.reactionDuration,
+          reactionStyle: s.sim.combat.reactionStyle,
+          reactionHitLocalX: s.sim.combat.reactionHitLocalX,
+          reactionHitRelY: s.sim.combat.reactionHitRelY,
+          reactionHitLocalZ: s.sim.combat.reactionHitLocalZ,
+          reactionKipUp: s.sim.combat.reactionKipUp,
+          action: getSlotActionName(s, trappedVictim, trapCasterAct),
+          activeAttack: s.sim.activeAttack,
+          attackElapsed: s.sim.attackElapsed,
+          meleeKind: s.sim.meleeKind,
+          meleeComboStep: s.sim.meleeComboStep,
+          meleeVariant: s.sim.meleeVariant,
+          meleeElapsed: s.sim.meleeElapsed,
+          meleeDuration: s.sim.meleeDuration,
+          chargingType: s.sim.chargingType,
+          chargeLevel: s.sim.chargeLevel,
+          rideMode: getSlotResolvedRideMode(s),
+          flightState: {
+            isAirborne: s.sim.isAirborne,
+            isSpecialFlight: isSpecFlight,
+            flightAlt: s.sim.flightAlt,
+            jumpY: s.sim.jumpY,
+            jumpVy: s.sim.jumpVy,
+            flightVy: s.sim.flightVy,
+            fallDiveBlend: s.sim.fallDiveBlend,
+            earthCatchFalling: s.sim.earthCatchFalling,
+            currentRideLift: s.sim.currentRideLift,
+            landingCompression: s.sim.landingCompression,
+            groundFloorY: groundFl
+          },
+          dodgeActive: s.sim.dodgeActive,
+          dodgeDir: s.sim.dodgeDir,
+          dodgeElapsed: s.sim.dodgeElapsed,
+          flipActive: s.sim.flipActive,
+          flipElapsed: s.sim.flipElapsed,
+          specialPoseTimer: s.sim.specialPoseTimer,
+          earthRiseAnimTimer: s.sim.earthRiseAnimTimer,
+          superheroLandTimer: s.sim.superheroLandTimer,
+          landAnimTimer: s.sim.landAnimTimer,
+          landAnimVariant: s.sim.landAnimVariant,
+          landAnimDur: s.sim.landAnimDur,
+          landAnimIntensity: s.sim.landAnimIntensity,
+          smoothedMag: s.sim.smoothedMag,
+          gaitPhase: s.sim.gaitPhase,
+          sprintHoldBlend: s.sim.sprintHoldBlend,
+          brakeIntensity: s.sim.brakeIntensity,
+          brakeSide: s.sim.brakeSide >= 0 ? 1 : -1,
+          smoothedHeadingVel: s.sim.smoothedHeadingVel,
+          accelLean: s.sim.accelLean,
+          rootYaw: s.targetRootYaw,
+          focusedTargetSlot: s.focusedTargetSlot,
+          trappedByElement: trappedBy,
+          trapBreakProgress: trappedBy !== null ? lastTrapOut.victimBreakProgress : 0,
+          trapVictimHeld: trappedVictim,
+          trapCasterActive: trapCasterAct,
+          trapElement: trappedVictim || trapCasterAct ? lastTrapOut.trapElement : null,
+          trapCasterPoseProgress: trapCasterAct ? lastTrapOut.casterPoseProgress : 0,
+          trapCasterOpeningGround: trapCasterAct ? lastTrapOut.casterOpeningGround : false,
+          trapVictimEntryBlend: trappedVictim ? lastTrapOut.victimEntryBlend : 0,
+          trapVictimBreakPulse: trappedVictim ? lastTrapOut.victimBreakPulse : 0,
+          trapVictimBreakTapCount: trappedVictim ? lastTrapOut.victimBreakTapCount : 0
+        };
+      });
+      const phase = matchWinner ? "match_over" : roundWinner ? "round_over" : koMoment.active ? "ko" : "playing";
       return {
         tick: Math.round(elapsed * 60),
-        simTick: simTicks,
         version: GAME_VERSION,
         elapsed,
         round: currentRound,
@@ -1936,13 +2080,26 @@ const Viewport3D = ({
         scoreB: roundScoreB,
         roundScoreA,
         roundScoreB,
-        timeRemainingSec: propsRef.current.battleConfig?.timeLimitSec ? Math.max(0, roundTimeRemaining) : null,
+        ffaScores: [...ffaScores],
+        timeRemainingSec: pCur.battleConfig?.timeLimitSec ? Math.max(0, roundTimeRemaining) : null,
+        phase,
+        paused: Boolean(pCur.paused),
+        roundWinner,
+        matchWinner,
+        matchWinnerLabel: matchWinnerLabel ?? null,
+        koActive: koMoment.active,
+        koWinner: koMoment.winner,
+        koWinnerTeam: koMoment.winnerTeam,
+        koElapsed: koMoment.elapsed,
+        koDuration: koMoment.duration,
+        koFocusSlot: koMoment.focusSlot,
+        clashText: clashBannerText,
+        trapCutsceneActive: lastTrapOut.cameraFocus.active,
         slots: snapSlots
       };
     };
     const applyGameSnapshot = (snap) => {
       if (!snap || !Array.isArray(snap.slots)) return;
-      if (typeof snap.simTick === "number") clockDriftTicks = snap.simTick - simTicks;
       for (let i = 0; i < Math.min(MAX_FIGHTERS, snap.slots.length); i++) {
         const src = snap.slots[i];
         const s = slots[i];
@@ -1952,10 +2109,7 @@ const Viewport3D = ({
         s.sim.combat.ko = Boolean(src.ko);
         if (typeof src.x === "number" && typeof src.z === "number") {
           const dist = Math.hypot(src.x - s.sim.pos.x, src.z - s.sim.pos.z);
-          const localCtl = s.control !== "ai" && s.control !== "remote";
-          if (localCtl && dist <= 8) {
-            s.remoteCorrection.active = false;
-          } else if (dist > 4.5) {
+          if (dist > 4.5) {
             s.sim.pos.x = src.x;
             s.sim.pos.z = src.z;
             if (typeof src.heading === "number") s.sim.heading = src.heading;
@@ -1981,38 +2135,721 @@ const Viewport3D = ({
     };
     const unsubHostSnap = networkSession.onHostSnapshot((snap) => {
       if (propsRef.current.mode === "wifi" && networkSession.getRole() === "joiner") {
-        applyGameSnapshot(snap);
+        wifiSnapBuffer.push({ recvMs: performance.now(), snap });
+        if (wifiSnapBuffer.length > 28) {
+          wifiSnapBuffer.splice(0, wifiSnapBuffer.length - 28);
+        }
       }
     });
-    const onPeerPos = (e) => {
-      if (propsRef.current.mode !== "wifi" || networkSession.getRole() !== "host") return;
-      const d = e.detail || {};
-      const i = Number(d.slot);
-      if (!Number.isInteger(i) || i < 0 || i >= MAX_FIGHTERS) return;
-      const s = slots[i];
-      if (!s || !s.active || s.control !== "remote") return;
-      if (typeof d.x !== "number" || typeof d.z !== "number") return;
-      const dist = Math.hypot(d.x - s.sim.pos.x, d.z - s.sim.pos.z);
-      if (dist > 3) {
-        s.sim.pos.x = d.x;
-        s.sim.pos.z = d.z;
-        if (typeof d.h === "number") s.sim.heading = d.h;
-      } else {
-        s.sim.pos.x = THREE.MathUtils.lerp(s.sim.pos.x, d.x, 0.35);
-        s.sim.pos.z = THREE.MathUtils.lerp(s.sim.pos.z, d.z, 0.35);
-        if (typeof d.h === "number") s.sim.heading += shortestAngleDiff(s.sim.heading, d.h) * 0.35;
+    const consumeNearestVisualOffense = (slotIdx, el, wx, wy, wz, maxDist = 3.2) => {
+      if (slotIdx < 0 || slotIdx >= MAX_FIGHTERS) return false;
+      const targetEl = el ?? slots[slotIdx].element;
+      const sys = getSlotBendingSystem(slotIdx, targetEl);
+      _evOffensesScratch.length = 0;
+      sys.collectOffenses(_evOffensesScratch);
+      let bestId = -1;
+      let bestDistSq = maxDist * maxDist;
+      for (let oi = 0; oi < _evOffensesScratch.length; oi++) {
+        const o = _evOffensesScratch[oi];
+        const dx = o.pos.x - wx;
+        const dy = o.pos.y - wy;
+        const dz = o.pos.z - wz;
+        const dSq = dx * dx + dy * dy * 0.5 + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestId = o.id;
+        }
       }
+      if (bestId >= 0) {
+        sys.consumeOffense(bestId);
+        return true;
+      }
+      return false;
     };
-    window.addEventListener("kinesis:peer-pos", onPeerPos);
-    const onMatchStartClock = () => { simTicks = 0; clockDriftTicks = 0; };
-    window.addEventListener("kinesis:match-start", onMatchStartClock);
-    const peerPosTimer = setInterval(() => {
+    const unsubNetEvents = networkSession.subscribeEvents((ev) => {
       if (propsRef.current.mode !== "wifi" || networkSession.getRole() !== "joiner") return;
-      const idx = getLocalPrimarySlotIdx();
-      const s = slots[idx];
-      if (!s || !s.active) return;
-      window.AndroidBridge?.sendNetworkPacket?.(JSON.stringify({ t: "pp", slot: idx, x: s.sim.pos.x, z: s.sim.pos.z, h: s.sim.heading }));
-    }, 100);
+      const d2 = ev.data ?? {};
+      const localIdx = getLocalPrimarySlotIdx();
+      if (ev.kind === "restart" || ev.kind === "rematch") {
+        clearAllSlotBending();
+        trapSys.clear();
+        wifiSnapBuffer.length = 0;
+        hitStopTimer = 0;
+        cameraShake = 0;
+        clashBannerText = null;
+        clashBannerTimer = 0;
+        wifiPuppetTrapCutscene = false;
+        wifiPuppetTrappedBy.fill(null);
+        wifiPuppetTrapBreak.fill(0);
+        wifiPuppetBreakPulses.fill(0);
+        return;
+      }
+      if (ev.kind === "round_start") {
+        const rNum = Number(d2.round ?? currentRound);
+        const tot = Number(d2.totalRounds ?? totalRounds);
+        currentRound = rNum > 0 ? rNum : currentRound;
+        clearAllSlotBending();
+        trapSys.clear();
+        hitStopTimer = 0;
+        cameraShake = 0;
+        roundWinner = null;
+        koMoment.active = false;
+        koMoment.elapsed = 0;
+        wifiPuppetTrapCutscene = false;
+        wifiPuppetTrappedBy.fill(null);
+        wifiPuppetTrapBreak.fill(0);
+        wifiPuppetBreakPulses.fill(0);
+        if (tot > 1) {
+          clashBannerText = `ROUND ${currentRound}`;
+          clashBannerTimer = 1.35;
+        } else {
+          clashBannerText = null;
+          clashBannerTimer = 0;
+        }
+        return;
+      }
+      if (ev.kind === "round_end") {
+        if (typeof d2.roundScoreA === "number") roundScoreA = d2.roundScoreA;
+        if (typeof d2.roundScoreB === "number") roundScoreB = d2.roundScoreB;
+        if (Array.isArray(d2.ffaScores)) {
+          for (let fi = 0; fi < Math.min(4, d2.ffaScores.length); fi++) {
+            ffaScores[fi] = Number(d2.ffaScores[fi] ?? 0);
+          }
+        }
+        if (d2.roundWinner !== void 0) roundWinner = d2.roundWinner ?? null;
+        if (d2.matchWinner !== void 0) matchWinner = d2.matchWinner ?? null;
+        if (typeof d2.matchWinnerLabel === "string") matchWinnerLabel = d2.matchWinnerLabel;
+        return;
+      }
+      if (ev.kind === "ko") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const s = slots[slotIdx];
+        const el = d2.element ?? s?.element ?? "earth";
+        const pos = d2.pos;
+        const px = Number(pos?.x ?? s?.sim.pos.x ?? 0);
+        const py = Number(pos?.y ?? 0);
+        const pz = Number(pos?.z ?? s?.sim.pos.z ?? 0);
+        hitStopTimer = Math.max(hitStopTimer, 0.12);
+        cameraShake = Math.max(cameraShake, 0.24);
+        combatVfx.spawnShockRing(px, py + 0.55, pz, 16765286, 2.6);
+        combatVfx.spawnSparks(px, py + 0.95, pz, 16774064, 16, 5.6);
+        _spatialScratch.x = px;
+        _spatialScratch.y = py + 1.45;
+        _spatialScratch.z = pz;
+        _spatialScratch.vx = 0;
+        _spatialScratch.vy = 0;
+        _spatialScratch.vz = 0;
+        _spatialScratch.gainScale = slotIdx === localIdx ? 1 : 0.88;
+        _spatialScratch.dopplerScale = 1;
+        soundEngine.playVoiceHurt(slotIdx, "ko", 1, _spatialScratch);
+        emitKinesisSfx("voice_hurt", slotIdx, el, 1.35);
+        return;
+      }
+      if (ev.kind === "dodge") {
+        const pos = d2.pos;
+        if (!pos) return;
+        const px = Number(pos.x ?? 0);
+        const py = Number(pos.y ?? 0);
+        const pz = Number(pos.z ?? 0);
+        combatVfx.spawnShockRing(px, Math.max(0.05, py + 0.1), pz, 12248829, 1.35);
+        combatVfx.spawnSparks(px, Math.max(0.15, py + 0.3), pz, 14742270, 5, 3.6);
+        return;
+      }
+      if (ev.kind === "jump_flip") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const pos = d2.pos;
+        const px = Number(pos?.x ?? slots[slotIdx]?.sim.pos.x ?? 0);
+        const py = Number(pos?.y ?? 0);
+        const pz = Number(pos?.z ?? slots[slotIdx]?.sim.pos.z ?? 0);
+        combatVfx.spawnShockRing(px, Math.max(0.08, py + 0.06), pz, 10415871, 1.5);
+        combatVfx.spawnSparks(px, Math.max(0.12, py + 0.1), pz, 14742270, 5, 3);
+        _spatialScratch.x = px;
+        _spatialScratch.y = py + 1.45;
+        _spatialScratch.z = pz;
+        _spatialScratch.vx = 0;
+        _spatialScratch.vy = 6.4;
+        _spatialScratch.vz = 0;
+        _spatialScratch.gainScale = slotIdx === localIdx ? 1 : 0.84;
+        _spatialScratch.dopplerScale = 1;
+        soundEngine.playVoiceEffort(slotIdx, "flip", 0.8, 1, _spatialScratch);
+        return;
+      }
+      if (ev.kind === "super_land") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const s = slots[slotIdx];
+        const el = d2.element ?? s?.element ?? "earth";
+        const pos = d2.pos;
+        const px = Number(pos?.x ?? s?.sim.pos.x ?? 0);
+        const py = Number(pos?.y ?? 0);
+        const pz = Number(pos?.z ?? s?.sim.pos.z ?? 0);
+        const surf = d2.surface ?? resolveFootstepSurface(px, pz);
+        _spatialScratch.x = px;
+        _spatialScratch.y = py + 0.08;
+        _spatialScratch.z = pz;
+        _spatialScratch.vx = 0;
+        _spatialScratch.vy = -5.5;
+        _spatialScratch.vz = 0;
+        _spatialScratch.gainScale = slotIdx === localIdx ? 1 : 0.78;
+        _spatialScratch.dopplerScale = 1;
+        soundEngine.triggerFootLanding(surf, 6.2, true, 1, _spatialScratch);
+        emitKinesisSfx("land", slotIdx, el, 1.4);
+        const elHex = getElementAccentHex(el);
+        combatVfx.spawnShockRing(px, py + 0.05, pz, 16777215, 4.2);
+        combatVfx.spawnShockRing(px, py + 0.07, pz, elHex, 5.6);
+        combatVfx.spawnSteamCloud(px, py + 0.25, pz, 12, 1.45);
+        combatVfx.spawnSparks(px, py + 0.18, pz, elHex, 16, 6.8);
+        if (el === "earth" && s) {
+          s.earth.triggerSuperheroLandingImpact(px, py, pz);
+        }
+        cameraShake = Math.max(cameraShake, 0.28);
+        return;
+      }
+      if (ev.kind === "land") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const s = slots[slotIdx];
+        const el = d2.element ?? s?.element ?? "earth";
+        const pos = d2.pos;
+        const px = Number(pos?.x ?? s?.sim.pos.x ?? 0);
+        const py = Number(pos?.y ?? 0);
+        const pz = Number(pos?.z ?? s?.sim.pos.z ?? 0);
+        const impactSpeed = Number(d2.impactSpeed ?? 2);
+        const horizSpeed = Number(d2.horizSpeed ?? 0);
+        const fallPeak = Number(d2.fallPeak ?? 0);
+        if (d2.hasAudio) {
+          const surf = d2.surface ?? resolveFootstepSurface(px, pz);
+          _spatialScratch.x = px;
+          _spatialScratch.y = py + 0.08;
+          _spatialScratch.z = pz;
+          _spatialScratch.vx = 0;
+          _spatialScratch.vy = -impactSpeed;
+          _spatialScratch.vz = 0;
+          _spatialScratch.gainScale = slotIdx === localIdx ? 1 : 0.78;
+          _spatialScratch.dopplerScale = 1;
+          soundEngine.triggerFootLanding(surf, impactSpeed, false, 1, _spatialScratch);
+          emitKinesisSfx("land", slotIdx, el, Math.min(1.5, impactSpeed / 5));
+        }
+        if (horizSpeed >= 2.65 || impactSpeed >= 2.9 || fallPeak >= 1.1) {
+          combatVfx.spawnSteamCloud(px, py + 0.16, pz, 5, 0.75);
+          if (impactSpeed > 4.2 || horizSpeed >= 4.2) {
+            combatVfx.spawnShockRing(
+              px,
+              py + 0.05,
+              pz,
+              14078929,
+              0.65 + Math.min(0.7, Math.max(impactSpeed - 4, horizSpeed - 4) * 0.14)
+            );
+          }
+        } else if (impactSpeed > 4.8) {
+          combatVfx.spawnShockRing(
+            px,
+            py + 0.05,
+            pz,
+            14078929,
+            0.65 + Math.min(0.6, (impactSpeed - 4.8) * 0.14)
+          );
+        }
+        return;
+      }
+      if (ev.kind === "footstep") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const s = slots[slotIdx];
+        const el = d2.element ?? s?.element ?? "earth";
+        const intensity = Number(d2.intensity ?? 0.65);
+        const isLeft = Boolean(d2.isLeft);
+        const pos = d2.pos;
+        const px = Number(pos?.x ?? s?.sim.pos.x ?? 0);
+        const py = Number(pos?.y ?? 0.06);
+        const pz = Number(pos?.z ?? s?.sim.pos.z ?? 0);
+        const surf = d2.surface ?? resolveFootstepSurface(px, pz);
+        _spatialScratch.x = px;
+        _spatialScratch.y = py;
+        _spatialScratch.z = pz;
+        _spatialScratch.vx = s?.sim.velX ?? 0;
+        _spatialScratch.vy = 0;
+        _spatialScratch.vz = s?.sim.velZ ?? 0;
+        _spatialScratch.gainScale = slotIdx === localIdx ? 1 : 0.76;
+        _spatialScratch.dopplerScale = 1;
+        soundEngine.triggerFootstep(surf, intensity, isLeft, 1, _spatialScratch);
+        emitKinesisSfx("footstep", slotIdx, el, intensity);
+        return;
+      }
+      if (ev.kind === "attack_start") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const slot = slots[slotIdx];
+        if (!slot || !slot.active) return;
+        const el = d2.element ?? slot.element;
+        const atkType = d2.type ?? "hand1";
+        const cVal = Math.max(0, Math.min(1, Number(d2.charge ?? 0)));
+        const origin = d2.origin;
+        const ox = Number(origin?.x ?? slot.sim.pos.x);
+        const oy = Number(origin?.y ?? Math.max(slot.sim.jumpY, slot.sim.flightAlt, slot.sim.currentRideLift));
+        const oz = Number(origin?.z ?? slot.sim.pos.z);
+        const dir = Number(d2.direction ?? slot.sim.heading);
+        const isLocalHero = slotIdx === localIdx;
+        _trigSpatialScratch.x = ox;
+        _trigSpatialScratch.y = oy + 1.05;
+        _trigSpatialScratch.z = oz;
+        _trigSpatialScratch.vx = slot.sim.velX;
+        _trigSpatialScratch.vy = slot.sim.velY;
+        _trigSpatialScratch.vz = slot.sim.velZ;
+        _trigSpatialScratch.gainScale = isLocalHero ? 1 : 0.86;
+        const trigSpatial = _trigSpatialScratch;
+        if (el === "fire") {
+          if (slot.fire.isPreLaunchActive()) slot.fire.interruptPreLaunch();
+          slot.fire.trigger(atkType, ox, oz, dir, cVal, oy);
+          if (atkType === "hand1") {
+            slot.fireStreamSoundOn = true;
+            soundEngine.playFireStream(`fire-stream-${slotIdx}`, cVal, 1, trigSpatial);
+          } else if (atkType === "hand2") {
+            slot.fireBarrageSoundOn = true;
+            soundEngine.playFireBarrageBuild(`fire-barrage-${slotIdx}`, cVal, 1, trigSpatial);
+          } else if (atkType === "leg1") {
+            slot.fireShieldSoundOn = true;
+            soundEngine.playFireShield(`fire-shield-${slotIdx}`, 3.6 + cVal * 1.2, cVal, 1, trigSpatial);
+          } else if (atkType === "leg2") {
+            slot.fireKickSoundOn = true;
+            soundEngine.playFireKickWaveBuild(`fire-kick-${slotIdx}`, cVal, 1, trigSpatial);
+          }
+        } else if (el === "air") {
+          if (slot.air.isPreLaunchActive()) slot.air.interruptPreLaunch();
+          slot.air.trigger(atkType, ox, oz, dir, cVal, oy);
+          if (atkType === "hand1") {
+            slot.airShotSoundOn = true;
+            soundEngine.playAirShotWindup(`air-shot-${slotIdx}`, cVal, 1, trigSpatial);
+          } else if (atkType === "hand2") {
+            slot.airTornadoSoundOn = true;
+            soundEngine.playAirTornadoBuild(`air-tornado-${slotIdx}`, cVal, 1, trigSpatial);
+          } else if (atkType === "leg1") {
+            slot.airFlowShieldSoundOn = true;
+            soundEngine.playAirFlowShield(`air-flow-${slotIdx}`, 3.8 + cVal * 1.2, cVal, 1, trigSpatial);
+          } else if (atkType === "leg2") {
+            slot.airVortexSoundOn = true;
+            soundEngine.playAirVortexPush(`air-push-${slotIdx}`, cVal, 1, trigSpatial);
+          }
+        } else if (el === "water") {
+          slot.water.trigger(atkType, ox, oz, dir, cVal, oy);
+          if (atkType === "leg1") {
+            slot.waterRingSoundOn = true;
+            slot.waterPunchSoundOn = false;
+            slot.waterOctopusSoundOn = false;
+            slot.waterFreezeSoundOn = false;
+            soundEngine.playWaterRingRedirect(`slot-${slotIdx}`, 4, trigSpatial);
+          } else if (atkType === "hand1") {
+            slot.waterPunchSoundOn = true;
+            slot.waterRingSoundOn = false;
+            slot.waterOctopusSoundOn = false;
+            slot.waterFreezeSoundOn = false;
+            soundEngine.playWaterPunch(`slot-${slotIdx}`, trigSpatial);
+          } else if (atkType === "hand2") {
+            slot.waterOctopusSoundOn = true;
+            slot.waterRingSoundOn = false;
+            slot.waterPunchSoundOn = false;
+            slot.waterFreezeSoundOn = false;
+            soundEngine.playWaterOctopus(`slot-${slotIdx}`, trigSpatial);
+          } else if (atkType === "leg2") {
+            slot.waterFreezeSoundOn = true;
+            slot.waterRingSoundOn = false;
+            slot.waterPunchSoundOn = false;
+            slot.waterOctopusSoundOn = false;
+            soundEngine.playWaterFreeze(`slot-${slotIdx}`, trigSpatial);
+          }
+        } else {
+          if (slot.earth.isBoulderPreLaunchActive()) slot.earth.interruptBoulderPreLaunch();
+          slot.earthPunchSoundOn = atkType === "hand1" || atkType === "hand2" || atkType === "leg1";
+          slot.earth.trigger(atkType, ox, oz, dir, cVal, oy);
+        }
+        if (atkType === "hand2" || atkType === "leg2") {
+          _spatialScratch.x = ox;
+          _spatialScratch.y = oy + 1.45;
+          _spatialScratch.z = oz;
+          _spatialScratch.vx = slot.sim.velX;
+          _spatialScratch.vy = slot.sim.velY;
+          _spatialScratch.vz = slot.sim.velZ;
+          _spatialScratch.gainScale = isLocalHero ? 1 : 0.85;
+          _spatialScratch.dopplerScale = 1;
+          soundEngine.playVoiceEffort(slotIdx, cVal >= 0.45 ? "heavy" : "kick", 0.78 + cVal * 0.28, 1, _spatialScratch);
+          emitKinesisSfx("voice_effort", slotIdx, el, 0.78 + cVal * 0.28);
+        }
+        emitKinesisSfx(`${el}_${atkType}`, slotIdx, el, 0.6 + cVal * 0.4);
+        if (isLocalHero) propsRef.current.onAttackTriggered?.(atkType);
+        return;
+      }
+      if (ev.kind === "special") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const slot = slots[slotIdx];
+        if (!slot || !slot.active) return;
+        const el = d2.element ?? slot.element;
+        const pos = d2.pos;
+        const px = Number(pos?.x ?? slot.sim.pos.x);
+        const py = Number(pos?.y ?? 0);
+        const pz = Number(pos?.z ?? slot.sim.pos.z);
+        const dir = Number(d2.direction ?? slot.sim.heading);
+        const aimObj = d2.aim;
+        const aimVec = aimObj ? _evAimTmp.set(Number(aimObj.x ?? 0), Number(aimObj.y ?? 1), Number(aimObj.z ?? 0)) : null;
+        const oppSlot = slots[Number(d2.oppSlot ?? slot.focusedTargetSlot)];
+        if (el === "earth") {
+          slot.earth.triggerSpecialConstructPush(px, py, pz, dir, aimVec, oppSlot?.earth);
+        } else if (el === "fire") {
+          slot.fire.triggerSpecialAbsorb(px, py, pz, dir, aimVec, slots[0].fire, oppSlot?.fire);
+          slot.fireSpecialSoundOn = true;
+          _spatialScratch.x = px;
+          _spatialScratch.y = py + 1.05;
+          _spatialScratch.z = pz;
+          _spatialScratch.vx = slot.sim.velX;
+          _spatialScratch.vy = slot.sim.velY;
+          _spatialScratch.vz = slot.sim.velZ;
+          _spatialScratch.gainScale = slotIdx === localIdx ? 1 : 0.86;
+          _spatialScratch.dopplerScale = 1;
+          soundEngine.playFireSpecialAbsorb(`fire-spec-${slotIdx}`, 1, _spatialScratch);
+        } else if (el === "water") {
+          slot.water.triggerSpecialTentacles(px, pz, dir, aimVec, slots[0].water);
+        }
+        emitKinesisSfx(`${el}_special`, slotIdx, el, 1);
+        cameraShake = Math.max(cameraShake, 0.14);
+        if (slotIdx === localIdx) {
+          clashBannerText = el === "earth" ? "CONSTRUCT HURL!" : el === "fire" ? "INFERNO ABSORB!" : "TIDAL TENTACLES!";
+          clashBannerTimer = 1;
+        }
+        return;
+      }
+      if (ev.kind === "melee_start") {
+        const slotIdx = Number(d2.slot ?? 0);
+        const slot = slots[slotIdx];
+        const el = d2.element ?? slot?.element ?? "earth";
+        const kind = d2.kind ?? "punch";
+        const step = Number(d2.step ?? 0);
+        const pos = d2.pos;
+        const px = Number(pos?.x ?? slot?.sim.pos.x ?? 0);
+        const py = Number(pos?.y ?? 0);
+        const pz = Number(pos?.z ?? slot?.sim.pos.z ?? 0);
+        _limbVelScratch.x = px;
+        _limbVelScratch.y = py + 1.1;
+        _limbVelScratch.z = pz;
+        _limbVelScratch.vx = slot?.sim.velX ?? 0;
+        _limbVelScratch.vy = slot?.sim.velY ?? 0;
+        _limbVelScratch.vz = slot?.sim.velZ ?? 0;
+        _limbVelScratch.gainScale = slotIdx === localIdx ? 1 : 0.84;
+        _limbVelScratch.dopplerScale = 1;
+        soundEngine.playMeleeSwing(kind, step, 1, _limbVelScratch);
+        emitKinesisSfx("melee_swing", slotIdx, el, step >= 2 ? 1 : 0.78);
+        const effortKind = kind === "kick" ? step >= 3 ? "heavy" : "kick" : step >= 3 ? "heavy" : "punch";
+        _spatialScratch.x = px;
+        _spatialScratch.y = py + 1.45;
+        _spatialScratch.z = pz;
+        _spatialScratch.vx = slot?.sim.velX ?? 0;
+        _spatialScratch.vy = slot?.sim.velY ?? 0;
+        _spatialScratch.vz = slot?.sim.velZ ?? 0;
+        _spatialScratch.gainScale = slotIdx === localIdx ? 1 : 0.84;
+        _spatialScratch.dopplerScale = 1;
+        soundEngine.playVoiceEffort(slotIdx, effortKind, step >= 2 ? 0.96 : 0.78, 1, _spatialScratch);
+        emitKinesisSfx("voice_effort", slotIdx, el, step >= 2 ? 0.96 : 0.78);
+        return;
+      }
+      if (ev.kind === "hit") {
+        const hitKind = String(d2.kind ?? "bending");
+        const atkIdx = Number(d2.attacker ?? 0);
+        const vicIdx = Number(d2.victim ?? 1);
+        const el = d2.element ?? slots[atkIdx]?.element ?? "earth";
+        const pos = d2.pos;
+        const hx = Number(pos?.x ?? slots[vicIdx]?.sim.pos.x ?? 0);
+        const hy = Number(pos?.y ?? 1);
+        const hz = Number(pos?.z ?? slots[vicIdx]?.sim.pos.z ?? 0);
+        const hitStop = Number(d2.hitStop ?? 0);
+        const shake = Number(d2.shake ?? 0);
+        const shouldLaunch = Boolean(d2.launch);
+        if (hitStop > 0) hitStopTimer = Math.max(hitStopTimer, hitStop);
+        if (shake > 0) cameraShake = Math.max(cameraShake, shake);
+        if (hitKind === "melee") {
+          const meleeKind = d2.meleeKind ?? "punch";
+          const comboStep = Number(d2.comboStep ?? 0);
+          const hitWall = Boolean(d2.hitWall);
+          const counterHit = Boolean(d2.counterHit);
+          const fxHex = getElementAccentHex(el);
+          if (hitWall) {
+            combatVfx.spawnSparks(hx, hy, hz, 12753761, comboStep === 2 ? 11 : 7, 4.2);
+          } else {
+            const isHeavyStep = comboStep >= 2 || shouldLaunch;
+            combatVfx.spawnBlastFlash(hx, hy, hz, fxHex, (shouldLaunch ? 2.35 : 1.75) + (counterHit ? 0.35 : 0), shouldLaunch ? 0.26 : 0.18);
+            combatVfx.spawnShockRing(hx, hy * 0.72, hz, counterHit ? 16774064 : fxHex, (isHeavyStep ? 2.4 : comboStep === 1 ? 1.9 : 1.55) + (counterHit ? 0.55 : 0));
+            combatVfx.spawnSparks(hx, hy, hz, fxHex, isHeavyStep ? 14 : comboStep === 1 ? 11 : 9, isHeavyStep ? 5.6 : 4.8);
+            if (counterHit) combatVfx.spawnSparks(hx, hy, hz, 16774064, 10, 6.2);
+          }
+          _spatialScratch.x = hx;
+          _spatialScratch.y = hy;
+          _spatialScratch.z = hz;
+          _spatialScratch.vx = 0;
+          _spatialScratch.vy = 0;
+          _spatialScratch.vz = 0;
+          _spatialScratch.gainScale = atkIdx === localIdx || vicIdx === localIdx ? 1 : 0.86;
+          _spatialScratch.dopplerScale = 1;
+          soundEngine.playMeleeImpact(meleeKind, comboStep, hitWall, counterHit, 1, _spatialScratch);
+          emitKinesisSfx("melee_impact", atkIdx, el, counterHit ? 1.25 : 0.9);
+          if (counterHit) {
+            clashBannerText = "COUNTER HIT!";
+            clashBannerTimer = 0.85;
+          }
+          if (!hitWall && !slots[vicIdx]?.sim.combat.ko) {
+            soundEngine.playVoiceHurt(vicIdx, shouldLaunch ? "launch" : "light", 1, _spatialScratch);
+            emitKinesisSfx("voice_hurt", vicIdx, slots[vicIdx]?.element ?? el, shouldLaunch ? 1.05 : 0.72);
+          }
+        } else if (hitKind === "burn") {
+          combatVfx.spawnSparks(hx, hy, hz, 16347926, 6, 3.2);
+          _spatialScratch.x = hx;
+          _spatialScratch.y = hy + 0.8;
+          _spatialScratch.z = hz;
+          _spatialScratch.vx = 0;
+          _spatialScratch.vy = 0;
+          _spatialScratch.vz = 0;
+          _spatialScratch.gainScale = vicIdx === localIdx ? 1 : 0.86;
+          _spatialScratch.dopplerScale = 1;
+          if (!slots[vicIdx]?.sim.combat.ko) {
+            soundEngine.playVoiceHurt(vicIdx, "light", 1, _spatialScratch);
+          }
+        } else {
+          consumeNearestVisualOffense(atkIdx, el, hx, hy, hz, 3.2);
+          const fxColor = getElementAccentHex(el);
+          combatVfx.spawnBlastFlash(hx, hy, hz, fxColor, shouldLaunch ? 3.2 : 2.1, shouldLaunch ? 0.3 : 0.22);
+          combatVfx.spawnShockRing(hx, hy * 0.7, hz, fxColor, shouldLaunch ? 3.8 : 2.3);
+          if (shouldLaunch) {
+            combatVfx.spawnShockRing(hx, Math.max(0.08, hy - 0.8), hz, 16777215, 3.2);
+          }
+          combatVfx.spawnSparks(hx, hy, hz, fxColor, shouldLaunch ? 20 : 12, shouldLaunch ? 6.8 : 4.6);
+          _spatialScratch.x = hx;
+          _spatialScratch.y = hy + 0.45;
+          _spatialScratch.z = hz;
+          _spatialScratch.vx = 0;
+          _spatialScratch.vy = 0;
+          _spatialScratch.vz = 0;
+          _spatialScratch.gainScale = atkIdx === localIdx || vicIdx === localIdx ? 1 : 0.88;
+          _spatialScratch.dopplerScale = 1;
+          if (!slots[vicIdx]?.sim.combat.ko) {
+            soundEngine.playVoiceHurt(vicIdx, shouldLaunch ? "launch" : "light", 1, _spatialScratch);
+            emitKinesisSfx("voice_hurt", vicIdx, slots[vicIdx]?.element ?? el, shouldLaunch ? 1.05 : 0.72);
+          }
+        }
+        return;
+      }
+      if (ev.kind === "melee_clash") {
+        const slotA = Number(d2.slotA ?? 0);
+        const slotB = Number(d2.slotB ?? 1);
+        const el = d2.element ?? slots[slotA]?.element ?? "earth";
+        const pos = d2.pos;
+        const cx = Number(pos?.x ?? 0);
+        const cy = Number(pos?.y ?? 1);
+        const cz = Number(pos?.z ?? 0);
+        combatVfx.spawnShockRing(cx, cy, cz, 16774064, 2.8);
+        combatVfx.spawnBlastFlash(cx, cy, cz, 16774064, 1.65, 0.24);
+        combatVfx.spawnSparks(cx, cy, cz, 16765286, 18, 6.2);
+        hitStopTimer = Math.max(hitStopTimer, 0.085);
+        cameraShake = Math.max(cameraShake, 0.24);
+        clashBannerText = "STRIKE CLASH!";
+        clashBannerTimer = 0.95;
+        _spatialScratch.x = cx;
+        _spatialScratch.y = cy;
+        _spatialScratch.z = cz;
+        _spatialScratch.vx = 0;
+        _spatialScratch.vy = 0;
+        _spatialScratch.vz = 0;
+        _spatialScratch.gainScale = slotA === localIdx || slotB === localIdx ? 1 : 0.88;
+        _spatialScratch.dopplerScale = 1;
+        soundEngine.playMeleeImpact("punch", 2, false, true, 1, _spatialScratch);
+        emitKinesisSfx("melee_clash", slotA, el, 1.2);
+        return;
+      }
+      if (ev.kind === "clash_fx") {
+        const slotA = Number(d2.slotA ?? 0);
+        const slotB = Number(d2.slotB ?? 1);
+        const atkIdx = Number(d2.attackerSlot ?? -1);
+        const fxKind = String(d2.fxKind ?? "clash");
+        const el = d2.element ?? "earth";
+        const pos = d2.pos;
+        const cx = Number(pos?.x ?? 0);
+        const cy = Number(pos?.y ?? 0.8);
+        const cz = Number(pos?.z ?? 0);
+        const hitStop = Number(d2.hitStop ?? 0);
+        const shake = Number(d2.shake ?? 0);
+        const label = typeof d2.label === "string" ? d2.label : null;
+        if (hitStop > 0) hitStopTimer = Math.max(hitStopTimer, hitStop);
+        if (shake > 0) cameraShake = Math.max(cameraShake, shake);
+        if (label) {
+          clashBannerText = label;
+          clashBannerTimer = 1.05;
+        }
+        if (fxKind === "steam" || fxKind === "clash") {
+          consumeNearestVisualOffense(slotA, slots[slotA]?.element ?? null, cx, cy, cz, 2.8);
+          consumeNearestVisualOffense(slotB, slots[slotB]?.element ?? null, cx, cy, cz, 2.8);
+          if (fxKind === "steam") {
+            combatVfx.spawnBlastFlash(cx, cy, cz, 16777215, 2.9, 0.3);
+            combatVfx.spawnSteamCloud(cx, cy, cz, 16, 1.65);
+            combatVfx.spawnShockRing(cx, cy, cz, 16317180, 3.6);
+          } else {
+            combatVfx.spawnBlastFlash(cx, cy, cz, 16774064, 2.6, 0.28);
+            combatVfx.spawnShockRing(cx, cy, cz, 16774064, 3.4);
+            combatVfx.spawnSparks(cx, cy, cz, 16765286, 16, 6.2);
+          }
+        } else if (fxKind === "extinguish") {
+          if (atkIdx >= 0) consumeNearestVisualOffense(atkIdx, el, cx, cy, cz, 2.8);
+          combatVfx.spawnSteamCloud(cx, cy, cz, 6, 0.95);
+        } else if (fxKind === "redirect_water") {
+          combatVfx.spawnShockRing(cx, cy, cz, 3718648, 1.8);
+        } else if (fxKind === "redirect_air") {
+          combatVfx.spawnShockRing(cx, cy, cz, 14742270, 2);
+        } else if (fxKind === "wall_solid") {
+          if (atkIdx >= 0) consumeNearestVisualOffense(atkIdx, el, cx, cy, cz, 2.8);
+          combatVfx.spawnBlastFlash(cx, Math.max(0.4, cy), cz, getElementAccentHex(el), 2.1, 0.22);
+          combatVfx.spawnShockRing(cx, cy * 0.5 + 0.25, cz, 14251782, 2.2);
+          combatVfx.spawnSparks(cx, cy, cz, 12753761, 14, 5.2);
+        } else if (fxKind === "wall_fire") {
+          if (atkIdx >= 0) consumeNearestVisualOffense(atkIdx, el, cx, cy, cz, 2.8);
+          if (el === "fire") {
+            combatVfx.spawnBlastFlash(cx, Math.max(0.5, cy), cz, 16347926, 1.8, 0.22);
+            combatVfx.spawnSparks(cx, cy, cz, 16347926, 12, 5.4);
+          } else {
+            combatVfx.spawnSteamCloud(cx, Math.max(0.6, cy), cz, 10, 1.25);
+            combatVfx.spawnShockRing(cx, 0.6, cz, 8246268, 2);
+          }
+        } else if (fxKind === "vortex_capture") {
+          if (atkIdx >= 0) consumeNearestVisualOffense(atkIdx, el, cx, cy, cz, 3);
+          const ownerIdx = atkIdx === slotA ? slotB : slotA;
+          slots[ownerIdx]?.air.captureSwirlingObject(getElementAccentHex(el), 1);
+          combatVfx.spawnShockRing(cx, Math.max(0.25, cy * 0.5), cz, 8246268, 2.2);
+          combatVfx.spawnSparks(cx, Math.max(0.3, cy), cz, getElementAccentHex(el), 7, 3.6);
+        }
+        return;
+      }
+      if (ev.kind === "trap_start") {
+        const cIdx = Number(d2.casterSlot ?? 0);
+        const vIdx = Number(d2.victimSlot ?? 1);
+        const cSlot = slots[cIdx];
+        const vSlot = slots[vIdx];
+        if (!cSlot || !vSlot) return;
+        trapSys.triggerJoinerVisual(
+          cIdx,
+          vIdx,
+          buildTrapParticipant(cSlot),
+          buildTrapParticipant(vSlot),
+          slots[0].water,
+          combatVfx
+        );
+        if (cSlot.element === "fire") {
+          trapSys.getTrapWorldSpatial(
+            _spatialMovTmp,
+            cSlot.sim.pos,
+            Math.max(cSlot.sim.jumpY, cSlot.sim.flightAlt, cSlot.sim.currentRideLift),
+            vSlot.sim.pos,
+            Math.max(vSlot.sim.jumpY, vSlot.sim.flightAlt, vSlot.sim.currentRideLift)
+          );
+          soundEngine.playFireTrapCharge("fire-trap-global", 1, _spatialMovTmp);
+          emitKinesisSfx("fire_trap_charge", cIdx, "fire", 0.9);
+        }
+        return;
+      }
+      if (ev.kind === "trap_bolt") {
+        const cIdx = Number(d2.casterSlot ?? 0);
+        const vIdx = Number(d2.victimSlot ?? 1);
+        const cSlot = slots[cIdx];
+        const vSlot = slots[vIdx];
+        if (!cSlot || !vSlot) return;
+        trapSys.triggerJoinerBolt(
+          buildTrapParticipant(cSlot),
+          buildTrapParticipant(vSlot),
+          slots[0].water,
+          combatVfx
+        );
+        trapSys.getTrapWorldSpatial(
+          _spatialMovTmp,
+          cSlot.sim.pos,
+          Math.max(cSlot.sim.jumpY, cSlot.sim.flightAlt, cSlot.sim.currentRideLift),
+          vSlot.sim.pos,
+          Math.max(vSlot.sim.jumpY, vSlot.sim.flightAlt, vSlot.sim.currentRideLift)
+        );
+        soundEngine.triggerFireTrapBolt("fire-trap-global", 1, _spatialMovTmp);
+        emitKinesisSfx("fire_trap", cIdx, "fire", 1);
+        clashBannerText = "LIGHTNING STRIKE!";
+        clashBannerTimer = 1;
+        cameraShake = Math.max(cameraShake, 0.16);
+        return;
+      }
+      if (ev.kind === "trap_impact") {
+        const cIdx = Number(d2.casterSlot ?? 0);
+        const vIdx = Number(d2.victimSlot ?? 1);
+        const el = d2.element ?? slots[cIdx]?.element ?? "earth";
+        const pos = d2.pos;
+        const vx = Number(pos?.x ?? slots[vIdx]?.sim.pos.x ?? 0);
+        const vy = Number(pos?.y ?? 0);
+        const vz = Number(pos?.z ?? slots[vIdx]?.sim.pos.z ?? 0);
+        _evPosTmp.set(vx, vy, vz);
+        trapSys.applyJoinerImpact(cIdx, vIdx, el, _evPosTmp, vy, combatVfx);
+        hitStopTimer = Math.max(hitStopTimer, 0.065);
+        cameraShake = Math.max(cameraShake, 0.24);
+        if (typeof d2.bannerText === "string") {
+          clashBannerText = d2.bannerText;
+          clashBannerTimer = 1.1;
+        }
+        _spatialMovTmp.x = vx;
+        _spatialMovTmp.y = vy + 1.1;
+        _spatialMovTmp.z = vz;
+        _spatialMovTmp.vx = 0;
+        _spatialMovTmp.vy = 0;
+        _spatialMovTmp.vz = 0;
+        if (el === "earth") {
+          soundEngine.playEarthGroundRise(`trap-${cIdx}`, 1.08, 1, _spatialMovTmp);
+          emitKinesisSfx("earth_trap", cIdx, el, 1.08);
+        } else if (el === "fire") {
+          soundEngine.playFireTrapShock("fire-trap-global", 1, _spatialMovTmp);
+          emitKinesisSfx("fire_trap_shock", cIdx, el, 1);
+        }
+        return;
+      }
+      if (ev.kind === "trap_tap") {
+        const vIdx = Number(d2.victimSlot ?? 1);
+        const el = d2.element ?? trapSys.getTrapElement() ?? "earth";
+        const pos = d2.pos;
+        const vx = Number(pos?.x ?? slots[vIdx]?.sim.pos.x ?? 0);
+        const vy = Number(pos?.y ?? 0);
+        const vz = Number(pos?.z ?? slots[vIdx]?.sim.pos.z ?? 0);
+        _evPosTmp.set(vx, vy, vz);
+        trapSys.applyJoinerTap(el, _evPosTmp, vy, combatVfx);
+        return;
+      }
+      if (ev.kind === "trap_break") {
+        const cIdx = Number(d2.casterSlot ?? 0);
+        const vIdx = Number(d2.victimSlot ?? 1);
+        const el = d2.element ?? trapSys.getTrapElement() ?? "earth";
+        const brokenFree = Boolean(d2.brokenFree);
+        const wasTrapped = Boolean(d2.wasTrapped);
+        const pos = d2.pos;
+        const vx = Number(pos?.x ?? slots[vIdx]?.sim.pos.x ?? 0);
+        const vy = Number(pos?.y ?? 0);
+        const vz = Number(pos?.z ?? slots[vIdx]?.sim.pos.z ?? 0);
+        _spatialMovTmp.x = vx;
+        _spatialMovTmp.y = vy + 1.1;
+        _spatialMovTmp.z = vz;
+        _spatialMovTmp.vx = 0;
+        _spatialMovTmp.vy = 0;
+        _spatialMovTmp.vz = 0;
+        if (wasTrapped) {
+          _evPosTmp.set(vx, vy, vz);
+          trapSys.applyJoinerBreak(el, _evPosTmp, vy, brokenFree, combatVfx);
+          cameraShake = Math.max(cameraShake, brokenFree ? 0.28 : 0.22);
+          if (el === "earth") {
+            soundEngine.triggerEarthBoulderSmash(1.12, 1, _spatialMovTmp);
+            emitKinesisSfx("earth_trap_break", cIdx, el, 1.12);
+          } else if (el === "fire") {
+            soundEngine.cutFireTrapVoice("fire-trap-global", true, _spatialMovTmp);
+          }
+        } else {
+          trapSys.clear();
+          if (el === "fire") {
+            soundEngine.cutFireTrapVoice("fire-trap-global", false, _spatialMovTmp);
+          }
+        }
+        if (typeof d2.bannerText === "string") {
+          clashBannerText = d2.bannerText;
+          clashBannerTimer = 1.1;
+        }
+      }
+    });
     window.KinesisGame = {
       version: GAME_VERSION,
       startMatch: (config) => {
@@ -2117,6 +2954,516 @@ const Viewport3D = ({
       if (appliedWeather === "snow") return "snow";
       return appliedArenaTheme === "earth" ? "earth" : "stone";
     };
+    function stepSlotRideVisualsAndAudio(slotIdx, isRidingVisual, isSpecialFlight, isNormalRide, groundFloorY, speedMs, dt, applyRideResultLift, stepPrevX = 0, stepPrevZ = 0) {
+      const slot = slots[slotIdx];
+      const f = slot.sim;
+      const rig = slot.rig;
+      const el = slot.element;
+      const isHuman = slot.control !== "ai";
+      const earthSys = slot.earth;
+      const fireSys = slot.fire;
+      const airSys = slot.air;
+      const waterSys = slot.water;
+      const activeCharAlt = isSpecialFlight ? f.flightAlt : groundFloorY;
+      const earthRideLift = earthSys.updateRockRide(
+        el === "earth" && isRidingVisual,
+        el === "earth" && isSpecialFlight,
+        f.pos.x,
+        activeCharAlt,
+        f.pos.z,
+        f.heading,
+        speedMs,
+        dt,
+        groundFloorY
+      );
+      if (applyRideResultLift && el === "earth" && isSpecialFlight && earthSys.consumeRideShattered()) {
+        f.jumpY = Math.max(0, f.flightAlt);
+        f.jumpVy = 1.2;
+        f.isAirborne = true;
+        f.airJumpsUsed = 0;
+        f.flightAlt = 0;
+        f.flightVy = 0;
+        f.wasSpecialFlight = false;
+        if (isHuman) {
+          clearHumanRideState(slot);
+          clashBannerText = `${slot.label}: MOUNTAIN SHATTERED!`;
+          clashBannerTimer = 0.95;
+        } else {
+          slot.ai.cancelFlight();
+        }
+        cameraShake = Math.max(cameraShake, 0.22);
+      }
+      if (applyRideResultLift) {
+        const stepInvDtRide = dt > 1e-4 ? 1 / dt : 0;
+        f.velX = (f.pos.x - stepPrevX) * stepInvDtRide;
+        f.velZ = (f.pos.z - stepPrevZ) * stepInvDtRide;
+        f.velY = isSpecialFlight ? f.flightVy : f.jumpVy;
+      }
+      _rideSpatialScratch.x = f.pos.x;
+      _rideSpatialScratch.y = (isSpecialFlight ? f.flightAlt : f.jumpY) + 0.45;
+      _rideSpatialScratch.z = f.pos.z;
+      _rideSpatialScratch.vx = f.velX;
+      _rideSpatialScratch.vy = f.velY;
+      _rideSpatialScratch.vz = f.velZ;
+      _rideSpatialScratch.gainScale = isHuman ? 1 : 0.84;
+      const rideSpatial = _rideSpatialScratch;
+      soundEngine.updateEarthRideAudio(
+        `earth-ride-${slotIdx}`,
+        el === "earth" && isRidingVisual && !f.combat.ko,
+        el === "earth" && isSpecialFlight,
+        earthSys.getRockRideBlend(),
+        speedMs,
+        f.flightVy,
+        1,
+        rideSpatial
+      );
+      if (el === "earth" && !f.combat.ko) {
+        const mountAmp = earthSys.consumeRockRideMount();
+        if (mountAmp > 0) {
+          soundEngine.playEarthGroundRise(`earth-ride-mount-${slotIdx}`, mountAmp, 1, rideSpatial);
+        }
+        const climbAmp = earthSys.consumeRockRideVerticalShift();
+        if (climbAmp > 0) {
+          soundEngine.playEarthGroundRise(`earth-climb-${slotIdx}`, climbAmp, 1, rideSpatial);
+        }
+      }
+      const fireHoverLift = fireSys.updateRocketHover(
+        el === "fire" && isRidingVisual,
+        el === "fire" && isSpecialFlight,
+        rig,
+        f.pos.x,
+        f.pos.z,
+        f.heading,
+        speedMs,
+        dt,
+        isSpecialFlight ? f.flightVy : f.jumpVy
+      );
+      soundEngine.updateFireRideAudio(
+        `fire-ride-${slotIdx}`,
+        el === "fire" && isRidingVisual && !f.combat.ko,
+        el === "fire" && isSpecialFlight,
+        isSpecialFlight ? fireSys.getFlightJetBlend() : fireSys.getHoverBlend(),
+        speedMs,
+        isSpecialFlight ? f.flightVy : f.jumpVy,
+        1,
+        rideSpatial
+      );
+      if (el === "fire" && !f.combat.ko) {
+        const hoverIgnite = fireSys.consumeHoverIgnite();
+        if (hoverIgnite > 0) {
+          soundEngine.triggerFireHoverIgnite(hoverIgnite, 1, rideSpatial);
+        }
+      }
+      const airScooterLift = airSys.updateAirScooter(
+        el === "air" && isRidingVisual,
+        el === "air" && isSpecialFlight,
+        f.pos.x,
+        isSpecialFlight ? f.flightAlt : f.jumpY,
+        f.pos.z,
+        f.heading,
+        speedMs,
+        dt
+      );
+      soundEngine.updateAirRideAudio(
+        `air-ride-${slotIdx}`,
+        el === "air" && isRidingVisual && !f.combat.ko,
+        el === "air" && isSpecialFlight,
+        isSpecialFlight ? airSys.getFlightBlend() : airSys.getScooterBlend(),
+        speedMs,
+        1,
+        rideSpatial
+      );
+      const iceRideLift = waterSys.updateIceRide(
+        el === "water" && isRidingVisual,
+        el === "water" && isSpecialFlight,
+        f.pos.x,
+        activeCharAlt,
+        f.pos.z,
+        f.heading,
+        speedMs,
+        dt
+      );
+      soundEngine.updateIceRideAudio(
+        `slot-${slotIdx}`,
+        el === "water" && isRidingVisual && !f.combat.ko,
+        waterSys.getIceRideBlend(),
+        speedMs,
+        el === "water" && isSpecialFlight,
+        waterSys.consumeIceTrailFrozen(),
+        1,
+        rideSpatial
+      );
+      if (applyRideResultLift) {
+        f.currentRideLift = f.wasSpecialFlight && isSpecialFlight ? f.flightAlt : Math.max(
+          isNormalRide && el === "earth" ? groundFloorY + earthRideLift : 0,
+          fireHoverLift,
+          airScooterLift,
+          isNormalRide && el === "water" ? groundFloorY + iceRideLift : 0
+        );
+      }
+      if (slotIdx === getLocalPrimarySlotIdx()) {
+        const curHorizSpd = f.isAirborne ? Math.hypot(f.airVelX, f.airVelZ) : speedMs;
+        const curVertSpd = isSpecialFlight ? f.flightVy : f.jumpVy;
+        soundEngine.updateMovementAirAudio({
+          groundSpeedMs: speedMs,
+          sprintBlend: f.sprintHoldBlend,
+          airSpeedMs: curHorizSpd,
+          verticalSpeedMs: curVertSpd,
+          isFlying: isSpecialFlight && el !== "air" && el !== "fire" && !f.combat.ko,
+          isAirborne: f.isAirborne && !f.combat.ko,
+          diveBlend: f.fallDiveBlend,
+          isDodging: f.dodgeActive
+        });
+      }
+    }
+    function stepSlotBendingVisualsAndAudio(slotIdx, incapacitated, curCharAlt, aimTarget, activeCam, dt) {
+      const slot = slots[slotIdx];
+      const f = slot.sim;
+      const rig = slot.rig;
+      const el = slot.element;
+      const isHuman = slot.control !== "ai";
+      const earthSys = slot.earth;
+      const fireSys = slot.fire;
+      const airSys = slot.air;
+      const waterSys = slot.water;
+      if (waterSys.isRingRedirectActive() && (incapacitated || el !== "water")) {
+        if (f.activeAttack === "leg1") {
+          f.activeAttack = null;
+          f.attackElapsed = 0;
+        }
+        waterSys.interruptRingRedirect();
+      }
+      if (waterSys.isPunchPreReleaseActive() && (incapacitated || el !== "water")) {
+        if (f.activeAttack === "hand1") {
+          f.activeAttack = null;
+          f.attackElapsed = 0;
+        }
+        waterSys.interruptWaterPunchPreRelease();
+      }
+      if (waterSys.isOctopusMoveActive() && (incapacitated || el !== "water")) {
+        if (f.activeAttack === "hand2") {
+          f.activeAttack = null;
+          f.attackElapsed = 0;
+        }
+        waterSys.interruptOctopusWhips();
+      }
+      if (waterSys.isFreezePreReleaseActive() && (incapacitated || el !== "water")) {
+        if (f.activeAttack === "leg2") {
+          f.activeAttack = null;
+          f.attackElapsed = 0;
+        }
+        waterSys.interruptFreezePreRelease();
+      }
+      if (earthSys.isBoulderPreLaunchActive() && (incapacitated || el !== "earth")) {
+        if (f.activeAttack === "hand1" || f.activeAttack === "hand2" || f.activeAttack === "leg1" || f.activeAttack === "leg2") {
+          f.activeAttack = null;
+          f.attackElapsed = 0;
+        }
+        earthSys.interruptBoulderPreLaunch();
+      }
+      if (airSys.isPreLaunchActive() && (incapacitated || el !== "air")) {
+        if (f.activeAttack === "hand1" || f.activeAttack === "hand2" || f.activeAttack === "leg1" || f.activeAttack === "leg2") {
+          f.activeAttack = null;
+          f.attackElapsed = 0;
+        }
+        airSys.interruptPreLaunch();
+      }
+      if (fireSys.isPreLaunchActive() && (incapacitated || el !== "fire")) {
+        if (f.activeAttack === "hand1" || f.activeAttack === "hand2" || f.activeAttack === "leg1" || f.activeAttack === "leg2") {
+          f.activeAttack = null;
+          f.attackElapsed = 0;
+        }
+        fireSys.interruptPreLaunch();
+      }
+      earthSys.update(dt, aimTarget);
+      fireSys.update(dt, rig, f.heading, activeCam.quaternion, activeCam.position, aimTarget);
+      airSys.update(dt, rig, f.pos.x, f.pos.z, f.heading, aimTarget);
+      waterSys.update(
+        dt,
+        rig,
+        f.pos.x,
+        f.pos.z,
+        f.heading,
+        aimTarget,
+        el === "water" && !f.combat.ko,
+        f.chargingType !== null
+      );
+      _fighterSpatialScratch.x = f.pos.x;
+      _fighterSpatialScratch.y = curCharAlt + 1.05;
+      _fighterSpatialScratch.z = f.pos.z;
+      _fighterSpatialScratch.vx = f.velX;
+      _fighterSpatialScratch.vy = f.velY;
+      _fighterSpatialScratch.vz = f.velZ;
+      _fighterSpatialScratch.gainScale = isHuman ? 1 : 0.86;
+      const fighterSpatial = _fighterSpatialScratch;
+      if (slot.waterRingSoundOn || slot.waterPunchSoundOn || slot.waterOctopusSoundOn || slot.waterFreezeSoundOn) {
+        soundEngine.updateWaterVoiceSpatial(`slot-${slotIdx}`, fighterSpatial);
+      }
+      const ringDisturbed = waterSys.consumeRingRedirectDisturbed();
+      if (slot.waterRingSoundOn) {
+        if (ringDisturbed || el !== "water" || f.combat.ko) {
+          slot.waterRingSoundOn = false;
+          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
+        } else if (!waterSys.isRingRedirectActive()) {
+          slot.waterRingSoundOn = false;
+          soundEngine.stopWaterRingRedirect(`slot-${slotIdx}`, 0.05);
+        }
+      }
+      const punchDisturbed = waterSys.consumeWaterPunchDisturbed();
+      const punchSplashAmp = waterSys.consumeWaterPunchSplash();
+      if (slot.waterPunchSoundOn) {
+        if (punchDisturbed || el !== "water" || f.combat.ko) {
+          slot.waterPunchSoundOn = false;
+          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
+        } else if (punchSplashAmp > 0) {
+          slot.waterPunchSoundOn = false;
+          soundEngine.triggerWaterPunchSolidSplash(`slot-${slotIdx}`, punchSplashAmp, fighterSpatial);
+        } else if (!waterSys.isPunchMoveActive()) {
+          slot.waterPunchSoundOn = false;
+        }
+      } else if (punchSplashAmp > 0 && el === "water" && !f.combat.ko) {
+        soundEngine.triggerWaterPunchSolidSplash(`slot-${slotIdx}`, punchSplashAmp, fighterSpatial);
+      }
+      const octopusDisturbed = waterSys.consumeOctopusDisturbed();
+      if (slot.waterOctopusSoundOn) {
+        if (octopusDisturbed || el !== "water" || f.combat.ko) {
+          slot.waterOctopusSoundOn = false;
+          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
+        } else if (!waterSys.isOctopusMoveActive()) {
+          slot.waterOctopusSoundOn = false;
+          soundEngine.stopWaterRingRedirect(`slot-${slotIdx}`, 0.06);
+        }
+      }
+      if (el === "water" && !f.combat.ko && !octopusDisturbed) {
+        for (let w = 0; w < 6; w++) {
+          const whipSplashAmp = waterSys.consumeOctopusWhipSplash(w);
+          if (whipSplashAmp > 0) {
+            soundEngine.triggerWaterOctopusWhipSplash(`slot-${slotIdx}`, w, whipSplashAmp, fighterSpatial);
+          }
+        }
+      }
+      const freezeDisturbed = waterSys.consumeFreezeDisturbed();
+      const freezeRayAmp = waterSys.consumeFreezeRaySurge();
+      if (slot.waterFreezeSoundOn) {
+        if (freezeDisturbed || el !== "water" || f.combat.ko) {
+          slot.waterFreezeSoundOn = false;
+          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
+        } else if (freezeRayAmp > 0) {
+          slot.waterFreezeSoundOn = false;
+          soundEngine.triggerFreezeRaySurge(`slot-${slotIdx}`, freezeRayAmp, fighterSpatial);
+        } else if (!waterSys.isFreezeMoveActive()) {
+          slot.waterFreezeSoundOn = false;
+        }
+      } else if (freezeRayAmp > 0 && el === "water" && !f.combat.ko && !freezeDisturbed) {
+        soundEngine.triggerFreezeRaySurge(`slot-${slotIdx}`, freezeRayAmp, fighterSpatial);
+      }
+      if (el === "water" && !f.combat.ko && !freezeDisturbed) {
+        for (let si = 0; si < 8; si++) {
+          const spikeAmp = waterSys.consumeFreezeSpikeErupt(si);
+          if (spikeAmp > 0) {
+            soundEngine.triggerFreezeSpikeErupt(`slot-${slotIdx}`, si, spikeAmp, fighterSpatial);
+          }
+        }
+      }
+      const earthDisturbed = earthSys.consumeBoulderDisturbed();
+      const earthStompAmp = earthSys.consumeEarthStomp();
+      const earthRiseAmp = earthSys.consumeBoulderRise();
+      if (slot.earthPunchSoundOn && (earthDisturbed || el !== "earth" || f.combat.ko)) {
+        slot.earthPunchSoundOn = false;
+        earthSys.getBoulderRisePos(_spatialVecTmp);
+        _spatialScratch.x = _spatialVecTmp.x;
+        _spatialScratch.y = _spatialVecTmp.y;
+        _spatialScratch.z = _spatialVecTmp.z;
+        _spatialScratch.vx = 0;
+        _spatialScratch.vy = 0;
+        _spatialScratch.vz = 0;
+        _spatialScratch.gainScale = isHuman ? 1 : 0.86;
+        soundEngine.cutEarthMove(`earth-${slotIdx}`, earthDisturbed, _spatialScratch);
+      } else if (slot.earthPunchSoundOn) {
+        earthSys.getBoulderRisePos(_spatialVecTmp);
+        _spatialScratch.x = _spatialVecTmp.x;
+        _spatialScratch.y = _spatialVecTmp.y;
+        _spatialScratch.z = _spatialVecTmp.z;
+        _spatialScratch.vx = f.velX;
+        _spatialScratch.vy = f.velY;
+        _spatialScratch.vz = f.velZ;
+        _spatialScratch.gainScale = isHuman ? 1 : 0.86;
+        soundEngine.updateEarthVoiceSpatial(`earth-${slotIdx}`, _spatialScratch);
+      }
+      if (el === "earth" && !f.combat.ko && !earthDisturbed) {
+        if (earthStompAmp > 0) {
+          earthSys.getEarthStompPos(_spatialVecTmp);
+          _spatialScratch.x = _spatialVecTmp.x;
+          _spatialScratch.y = _spatialVecTmp.y;
+          _spatialScratch.z = _spatialVecTmp.z;
+          _spatialScratch.vx = 0;
+          _spatialScratch.vy = 0;
+          _spatialScratch.vz = 0;
+          _spatialScratch.gainScale = isHuman ? 1 : 0.88;
+          soundEngine.triggerEarthStomp(earthStompAmp, 1, _spatialScratch);
+        }
+        if (earthRiseAmp > 0) {
+          slot.earthPunchSoundOn = true;
+          earthSys.getBoulderRisePos(_spatialVecTmp);
+          _spatialScratch.x = _spatialVecTmp.x;
+          _spatialScratch.y = _spatialVecTmp.y;
+          _spatialScratch.z = _spatialVecTmp.z;
+          _spatialScratch.vx = 0;
+          _spatialScratch.vy = 0;
+          _spatialScratch.vz = 0;
+          _spatialScratch.gainScale = isHuman ? 1 : 0.88;
+          soundEngine.playEarthGroundRise(`earth-${slotIdx}`, earthRiseAmp, 1, _spatialScratch);
+        }
+        let earthThrow = earthSys.consumeBoulderThrowSwing();
+        while (earthThrow) {
+          slot.earthPunchSoundOn = false;
+          soundEngine.triggerEarthThrowSwing(`earth-${slotIdx}`, earthThrow.intensity, 1, earthThrow);
+          earthThrow = earthSys.consumeBoulderThrowSwing();
+        }
+        let quakeSpike = earthSys.consumeQuakeSpike();
+        while (quakeSpike) {
+          soundEngine.triggerEarthQuakeSpike(
+            quakeSpike.index,
+            quakeSpike.total,
+            quakeSpike.intensity,
+            1,
+            quakeSpike
+          );
+          quakeSpike = earthSys.consumeQuakeSpike();
+        }
+      }
+      if (!f.combat.ko) {
+        let earthBreak = earthSys.consumeBoulderBreak();
+        while (earthBreak) {
+          soundEngine.triggerEarthBoulderSmash(earthBreak.intensity, 1, earthBreak);
+          earthBreak = earthSys.consumeBoulderBreak();
+        }
+      }
+      if (airSys.getShotSpatial(_spatialMovTmp)) {
+        soundEngine.updateAirVoiceSpatial(`air-shot-${slotIdx}`, _spatialMovTmp);
+      }
+      if (airSys.getTornadoSpatial(_spatialMovTmp)) {
+        soundEngine.updateAirVoiceSpatial(`air-tornado-${slotIdx}`, _spatialMovTmp);
+      }
+      if (slot.airFlowShieldSoundOn) {
+        soundEngine.updateAirVoiceSpatial(`air-flow-${slotIdx}`, fighterSpatial);
+      }
+      const shotRelCharge = airSys.consumeShotRelease();
+      if (shotRelCharge >= 0 && el === "air" && !f.combat.ko) {
+        slot.airShotSoundOn = false;
+        const hasShot = airSys.getShotSpatial(_spatialMovTmp);
+        soundEngine.triggerAirShotRelease(
+          `air-shot-${slotIdx}`,
+          shotRelCharge,
+          1,
+          hasShot ? _spatialMovTmp : fighterSpatial
+        );
+      } else if (slot.airShotSoundOn && (!airSys.isShotActive() || el !== "air" || f.combat.ko)) {
+        slot.airShotSoundOn = false;
+        soundEngine.cutAirVoice(`air-shot-${slotIdx}`);
+      }
+      const torRelCharge = airSys.consumeTornadoRelease();
+      if (torRelCharge >= 0 && el === "air" && !f.combat.ko) {
+        const hasTor = airSys.getTornadoSpatial(_spatialMovTmp);
+        soundEngine.triggerAirTornadoLoop(
+          `air-tornado-${slotIdx}`,
+          torRelCharge,
+          3.8 + torRelCharge * 3.2,
+          1,
+          hasTor ? _spatialMovTmp : fighterSpatial
+        );
+      }
+      if (slot.airTornadoSoundOn && (!airSys.isTornadoActive() || el !== "air" || f.combat.ko)) {
+        slot.airTornadoSoundOn = false;
+        soundEngine.cutAirVoice(`air-tornado-${slotIdx}`);
+      }
+      const shieldBroken = airSys.consumeFlowShieldBroken();
+      if (slot.airFlowShieldSoundOn && (shieldBroken || !airSys.isFlowShieldActive() || el !== "air" || f.combat.ko)) {
+        slot.airFlowShieldSoundOn = false;
+        soundEngine.cutAirVoice(`air-flow-${slotIdx}`);
+      }
+      if (slot.airVortexSoundOn && (!airSys.isPushActive() || el !== "air" || f.combat.ko)) {
+        slot.airVortexSoundOn = false;
+        soundEngine.cutAirVoice(`air-push-${slotIdx}`);
+      }
+      if (!f.combat.ko) {
+        let airImp = airSys.consumeAirImpact();
+        while (airImp) {
+          soundEngine.playAirImpact(
+            airImp.intensity,
+            1,
+            airImp.hasPos ? airImp : fighterSpatial
+          );
+          airImp = airSys.consumeAirImpact();
+        }
+      }
+      if (slot.fireStreamSoundOn) {
+        soundEngine.updateFireVoiceSpatial(`fire-stream-${slotIdx}`, fighterSpatial);
+      }
+      if (slot.fireBarrageSoundOn) {
+        soundEngine.updateFireVoiceSpatial(`fire-barrage-${slotIdx}`, fighterSpatial);
+      }
+      if (slot.fireShieldSoundOn) {
+        soundEngine.updateFireVoiceSpatial(`fire-shield-${slotIdx}`, fighterSpatial);
+      }
+      if (slot.fireKickSoundOn) {
+        soundEngine.updateFireVoiceSpatial(`fire-kick-${slotIdx}`, fighterSpatial);
+      }
+      if (slot.fireSpecialSoundOn) {
+        soundEngine.updateFireVoiceSpatial(`fire-spec-${slotIdx}`, fighterSpatial);
+      }
+      if (slot.fireStreamSoundOn && (!fireSys.isStreamActive() || el !== "fire" || f.combat.ko || incapacitated)) {
+        slot.fireStreamSoundOn = false;
+        soundEngine.cutFireVoice(`fire-stream-${slotIdx}`);
+      }
+      if (slot.fireBarrageSoundOn && (!fireSys.isBarragePreLaunchActive() || el !== "fire" || f.combat.ko || incapacitated)) {
+        slot.fireBarrageSoundOn = false;
+        if (el !== "fire" || f.combat.ko || incapacitated) {
+          soundEngine.cutFireVoice(`fire-barrage-${slotIdx}`);
+        }
+      }
+      const fireShieldBroken = fireSys.consumeShieldBroken();
+      if (slot.fireShieldSoundOn && (fireShieldBroken || !fireSys.isShieldActive() || el !== "fire" || f.combat.ko)) {
+        slot.fireShieldSoundOn = false;
+        soundEngine.cutFireVoice(`fire-shield-${slotIdx}`);
+      }
+      if (slot.fireKickSoundOn && (el !== "fire" || f.combat.ko || incapacitated)) {
+        slot.fireKickSoundOn = false;
+        soundEngine.cutFireVoice(`fire-kick-${slotIdx}`);
+      } else if (slot.fireKickSoundOn && !fireSys.isKickWaveActive()) {
+        slot.fireKickSoundOn = false;
+      }
+      if (slot.fireSpecialSoundOn && (el !== "fire" || f.combat.ko || incapacitated)) {
+        slot.fireSpecialSoundOn = false;
+        soundEngine.cutFireVoice(`fire-spec-${slotIdx}`);
+      }
+      if (!f.combat.ko) {
+        let fireLaunch = fireSys.consumeFireLaunch();
+        while (fireLaunch) {
+          if (fireLaunch.kind === "absorbed") {
+            slot.fireSpecialSoundOn = false;
+            soundEngine.cutFireVoice(`fire-spec-${slotIdx}`);
+            soundEngine.triggerFireBlast(1, 0.68, 1, fireLaunch);
+          } else if (fireLaunch.attackType === "leg2") {
+            soundEngine.playMeleeSwing("kick", Math.round(fireLaunch.charge), 0.9, fireLaunch);
+            soundEngine.triggerFireBlast(fireLaunch.charge, 0.86, 1, fireLaunch);
+          } else {
+            soundEngine.triggerFireBlast(fireLaunch.charge, 1.02, 1, fireLaunch);
+          }
+          fireLaunch = fireSys.consumeFireLaunch();
+        }
+        let fireImp = fireSys.consumeFireImpact();
+        while (fireImp) {
+          soundEngine.playFireImpact(
+            fireImp.intensity,
+            fireImp.isSteam,
+            1,
+            fireImp.hasPos ? fireImp : fighterSpatial
+          );
+          fireImp = fireSys.consumeFireImpact();
+        }
+      }
+    }
     function updateFighterStep(slotIdx, worldMoveDir, moveMag, wantsDodgeDir, rideModeVal, wantsJump, wantsAscend, wantsDescend, wantsAttack, wantsMelee, wantsSpecial, chargingType, isDuel, targetSlotIdx, aimTarget, trapOut, activeCam, dt) {
       const slot = slots[slotIdx];
       const f = slot.sim;
@@ -2198,6 +3545,14 @@ const Viewport3D = ({
         }
         combatVfx.spawnShockRing(f.pos.x, Math.max(0.05, Math.max(f.jumpY, f.flightAlt, f.currentRideLift) + 0.1), f.pos.z, 12248829, 1.35);
         combatVfx.spawnSparks(f.pos.x, Math.max(0.15, Math.max(f.jumpY, f.flightAlt, f.currentRideLift) + 0.3), f.pos.z, 14742270, 5, 3.6);
+        if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+          networkSession.sendHostCombatEvent("dodge", {
+            slot: slotIdx,
+            element: el,
+            dir: wantsDodgeDir,
+            pos: { x: f.pos.x, y: Math.max(f.jumpY, f.flightAlt, f.currentRideLift), z: f.pos.z }
+          });
+        }
       }
       if (f.dodgeActive) {
         f.dodgeElapsed += dt;
@@ -2367,6 +3722,16 @@ const Viewport3D = ({
             emitKinesisSfx("voice_effort", slotIdx, el, 0.78 + cVal * 0.28);
           }
           emitKinesisSfx(`${el}_${effectiveWantsAttack.type}`, slotIdx, el, 0.6 + cVal * 0.4);
+          if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+            networkSession.sendHostCombatEvent("attack_start", {
+              slot: slotIdx,
+              element: el,
+              type: effectiveWantsAttack.type,
+              charge: cVal,
+              origin: { x: f.pos.x, y: curCharAlt, z: f.pos.z },
+              direction: attackAimHeading
+            });
+          }
           if (isP1SoloHud) propsRef.current.onAttackTriggered?.(effectiveWantsAttack.type);
         } else if (isHuman) {
           clashBannerText = `${slot.label}: LOW ENERGY!`;
@@ -2432,6 +3797,16 @@ const Viewport3D = ({
             f.specialCooldown = 4.2;
             f.specialPoseTimer = el === "earth" ? 0.78 : 0.52;
             cameraShake = Math.max(cameraShake, 0.14);
+            if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+              networkSession.sendHostCombatEvent("special", {
+                slot: slotIdx,
+                element: el,
+                pos: { x: f.pos.x, y: curCharAlt, z: f.pos.z },
+                direction: attackAimHeading,
+                aim: aimTarget ? { x: aimTarget.x, y: aimTarget.y, z: aimTarget.z } : null,
+                oppSlot: oppSlot.index
+              });
+            }
             if (isHuman) {
               clashBannerText = el === "earth" ? "CONSTRUCT HURL!" : el === "fire" ? "INFERNO ABSORB!" : "TIDAL TENTACLES!";
               clashBannerTimer = 1;
@@ -2465,6 +3840,16 @@ const Viewport3D = ({
         f.meleeTrailAcc = 0;
         f.bufferedMelee = null;
         slot.meleeSwingSoundPlayed = false;
+        if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+          networkSession.sendHostCombatEvent("melee_start", {
+            slot: slotIdx,
+            element: el,
+            kind,
+            step,
+            variant: f.meleeVariant,
+            pos: { x: f.pos.x, y: curCharAlt, z: f.pos.z }
+          });
+        }
       };
       if (incapacitated || f.flipActive) {
         f.meleeKind = null;
@@ -2765,6 +4150,13 @@ const Viewport3D = ({
             _spatialScratch.gainScale = isHuman ? 1 : 0.84;
             _spatialScratch.dopplerScale = 1;
             soundEngine.playVoiceEffort(slotIdx, "flip", 0.8, 1, _spatialScratch);
+            if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+              networkSession.sendHostCombatEvent("jump_flip", {
+                slot: slotIdx,
+                element: el,
+                pos: { x: f.pos.x, y: f.jumpY, z: f.pos.z }
+              });
+            }
           }
         }
         if (!f.isAirborne && f.jumpY > groundFloorY + 0.22) {
@@ -2830,6 +4222,7 @@ const Viewport3D = ({
             f.fallDiveBlend = 0;
             f.currentAngles.pelvisPitch = f.currentAngles.pelvisPitch % 360;
             f.landingCompression = wasSuperheroDive ? 1 : THREE.MathUtils.clamp(0.44 + impactSpeed / 7.2 * 0.56, 0.44, 1);
+            const surfNow = resolveFootstepSurface(f.pos.x, f.pos.z);
             if (!isRidingVisual && impactSpeed > 0.9) {
               _spatialScratch.x = f.pos.x;
               _spatialScratch.y = groundFloorY + 0.08;
@@ -2840,7 +4233,7 @@ const Viewport3D = ({
               _spatialScratch.gainScale = isHuman ? 1 : 0.78;
               _spatialScratch.dopplerScale = 1;
               soundEngine.triggerFootLanding(
-                resolveFootstepSurface(f.pos.x, f.pos.z),
+                surfNow,
                 impactSpeed,
                 wasSuperheroDive,
                 1,
@@ -2862,37 +4255,59 @@ const Viewport3D = ({
                 earthSys.triggerSuperheroLandingImpact(f.pos.x, groundFloorY, f.pos.z);
               }
               cameraShake = Math.max(cameraShake, 0.28);
-            } else if (f.chargingType === null && !f.activeAttack && !f.meleeKind && (horizSpeed >= 2.65 || impactSpeed >= 2.9 || fallPeak >= 1.1)) {
-              const variant = horizSpeed >= 3.1 ? f.landAnimCounter % 4 : f.landAnimCounter % 2 === 0 ? 0 : 3;
-              f.landAnimCounter += 1;
-              f.landAnimVariant = variant;
-              f.landAnimDur = variant === 1 ? 0.74 : variant === 2 ? 0.56 : variant === 0 ? 0.54 : 0.5;
-              f.landAnimTimer = f.landAnimDur;
-              f.landAnimIntensity = THREE.MathUtils.clamp(0.74 + impactSpeed * 0.08 + horizSpeed * 0.04, 0.75, 1.3);
-              const slideFactor = variant === 1 ? 0.9 : variant === 2 ? 0.76 : 0.44;
-              f.landSlideVelX = f.airVelX * slideFactor;
-              f.landSlideVelZ = f.airVelZ * slideFactor;
-              f.brakeIntensity = 0;
-              f.brakeVelX = 0;
-              f.brakeVelZ = 0;
-              combatVfx.spawnSteamCloud(f.pos.x, groundFloorY + 0.16, f.pos.z, 5, 0.75);
-              if (impactSpeed > 4.2 || horizSpeed >= 4.2) {
+              if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+                networkSession.sendHostCombatEvent("super_land", {
+                  slot: slotIdx,
+                  element: el,
+                  surface: surfNow,
+                  pos: { x: f.pos.x, y: groundFloorY, z: f.pos.z }
+                });
+              }
+            } else {
+              if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host" && (impactSpeed > 0.9 || horizSpeed >= 2.65 || fallPeak >= 1.1)) {
+                networkSession.sendHostCombatEvent("land", {
+                  slot: slotIdx,
+                  element: el,
+                  impactSpeed,
+                  horizSpeed,
+                  fallPeak,
+                  surface: surfNow,
+                  hasAudio: !isRidingVisual && impactSpeed > 0.9,
+                  pos: { x: f.pos.x, y: groundFloorY, z: f.pos.z }
+                });
+              }
+              if (f.chargingType === null && !f.activeAttack && !f.meleeKind && (horizSpeed >= 2.65 || impactSpeed >= 2.9 || fallPeak >= 1.1)) {
+                const variant = horizSpeed >= 3.1 ? f.landAnimCounter % 4 : f.landAnimCounter % 2 === 0 ? 0 : 3;
+                f.landAnimCounter += 1;
+                f.landAnimVariant = variant;
+                f.landAnimDur = variant === 1 ? 0.74 : variant === 2 ? 0.56 : variant === 0 ? 0.54 : 0.5;
+                f.landAnimTimer = f.landAnimDur;
+                f.landAnimIntensity = THREE.MathUtils.clamp(0.74 + impactSpeed * 0.08 + horizSpeed * 0.04, 0.75, 1.3);
+                const slideFactor = variant === 1 ? 0.9 : variant === 2 ? 0.76 : 0.44;
+                f.landSlideVelX = f.airVelX * slideFactor;
+                f.landSlideVelZ = f.airVelZ * slideFactor;
+                f.brakeIntensity = 0;
+                f.brakeVelX = 0;
+                f.brakeVelZ = 0;
+                combatVfx.spawnSteamCloud(f.pos.x, groundFloorY + 0.16, f.pos.z, 5, 0.75);
+                if (impactSpeed > 4.2 || horizSpeed >= 4.2) {
+                  combatVfx.spawnShockRing(
+                    f.pos.x,
+                    groundFloorY + 0.05,
+                    f.pos.z,
+                    14078929,
+                    0.65 + Math.min(0.7, Math.max(impactSpeed - 4, horizSpeed - 4) * 0.14)
+                  );
+                }
+              } else if (impactSpeed > 4.8) {
                 combatVfx.spawnShockRing(
                   f.pos.x,
                   groundFloorY + 0.05,
                   f.pos.z,
                   14078929,
-                  0.65 + Math.min(0.7, Math.max(impactSpeed - 4, horizSpeed - 4) * 0.14)
+                  0.65 + Math.min(0.6, (impactSpeed - 4.8) * 0.14)
                 );
               }
-            } else if (impactSpeed > 4.8) {
-              combatVfx.spawnShockRing(
-                f.pos.x,
-                groundFloorY + 0.05,
-                f.pos.z,
-                14078929,
-                0.65 + Math.min(0.6, (impactSpeed - 4.8) * 0.14)
-              );
             }
           }
         } else if (!f.isAirborne && !incapacitated) {
@@ -3483,6 +4898,7 @@ const Viewport3D = ({
         f.velY = isSpecialFlight ? f.flightVy : f.jumpVy;
         if (nextStepIdx !== prevStepIdx && Math.abs(nextStepIdx - prevStepIdx) <= 2) {
           const stepIntensity = THREE.MathUtils.clamp(0.4 + speedMs / 8.5 * 0.6, 0.36, 1.05);
+          const stepSurf = resolveFootstepSurface(f.pos.x, f.pos.z);
           _spatialScratch.x = f.pos.x;
           _spatialScratch.y = groundFloorY + 0.06;
           _spatialScratch.z = f.pos.z;
@@ -3492,162 +4908,37 @@ const Viewport3D = ({
           _spatialScratch.gainScale = isHuman ? 1 : 0.76;
           _spatialScratch.dopplerScale = 1;
           soundEngine.triggerFootstep(
-            resolveFootstepSurface(f.pos.x, f.pos.z),
+            stepSurf,
             stepIntensity,
             nextStepIdx % 2 === 0,
             1,
             _spatialScratch
           );
           emitKinesisSfx("footstep", slotIdx, el, stepIntensity);
+          if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+            networkSession.sendHostCombatEvent("footstep", {
+              slot: slotIdx,
+              element: el,
+              intensity: stepIntensity,
+              isLeft: nextStepIdx % 2 === 0,
+              surface: stepSurf,
+              pos: { x: f.pos.x, y: groundFloorY + 0.06, z: f.pos.z }
+            });
+          }
         }
       }
-      const activeCharAlt = isSpecialFlight ? f.flightAlt : groundFloorY;
-      const earthRideLift = earthSys.updateRockRide(
-        el === "earth" && isRidingVisual,
-        el === "earth" && isSpecialFlight,
-        f.pos.x,
-        activeCharAlt,
-        f.pos.z,
-        f.heading,
+      stepSlotRideVisualsAndAudio(
+        slotIdx,
+        isRidingVisual,
+        isSpecialFlight,
+        isNormalRide,
+        groundFloorY,
         speedMs,
         dt,
-        groundFloorY
+        true,
+        stepPrevX,
+        stepPrevZ
       );
-      if (el === "earth" && isSpecialFlight && earthSys.consumeRideShattered()) {
-        f.jumpY = Math.max(0, f.flightAlt);
-        f.jumpVy = 1.2;
-        f.isAirborne = true;
-        f.airJumpsUsed = 0;
-        f.flightAlt = 0;
-        f.flightVy = 0;
-        f.wasSpecialFlight = false;
-        if (isHuman) {
-          clearHumanRideState(slot);
-          clashBannerText = `${slot.label}: MOUNTAIN SHATTERED!`;
-          clashBannerTimer = 0.95;
-        } else {
-          slot.ai.cancelFlight();
-        }
-        cameraShake = Math.max(cameraShake, 0.22);
-      }
-      const stepInvDtRide = dt > 1e-4 ? 1 / dt : 0;
-      f.velX = (f.pos.x - stepPrevX) * stepInvDtRide;
-      f.velZ = (f.pos.z - stepPrevZ) * stepInvDtRide;
-      f.velY = isSpecialFlight ? f.flightVy : f.jumpVy;
-      _rideSpatialScratch.x = f.pos.x;
-      _rideSpatialScratch.y = (isSpecialFlight ? f.flightAlt : f.jumpY) + 0.45;
-      _rideSpatialScratch.z = f.pos.z;
-      _rideSpatialScratch.vx = f.velX;
-      _rideSpatialScratch.vy = f.velY;
-      _rideSpatialScratch.vz = f.velZ;
-      _rideSpatialScratch.gainScale = isHuman ? 1 : 0.84;
-      const rideSpatial = _rideSpatialScratch;
-      soundEngine.updateEarthRideAudio(
-        `earth-ride-${slotIdx}`,
-        el === "earth" && isRidingVisual && !f.combat.ko,
-        el === "earth" && isSpecialFlight,
-        earthSys.getRockRideBlend(),
-        speedMs,
-        f.flightVy,
-        1,
-        rideSpatial
-      );
-      if (el === "earth" && !f.combat.ko) {
-        const mountAmp = earthSys.consumeRockRideMount();
-        if (mountAmp > 0) {
-          soundEngine.playEarthGroundRise(`earth-ride-mount-${slotIdx}`, mountAmp, 1, rideSpatial);
-        }
-        const climbAmp = earthSys.consumeRockRideVerticalShift();
-        if (climbAmp > 0) {
-          soundEngine.playEarthGroundRise(`earth-climb-${slotIdx}`, climbAmp, 1, rideSpatial);
-        }
-      }
-      const fireHoverLift = fireSys.updateRocketHover(
-        el === "fire" && isRidingVisual,
-        el === "fire" && isSpecialFlight,
-        rig,
-        f.pos.x,
-        f.pos.z,
-        f.heading,
-        speedMs,
-        dt,
-        isSpecialFlight ? f.flightVy : f.jumpVy
-      );
-      soundEngine.updateFireRideAudio(
-        `fire-ride-${slotIdx}`,
-        el === "fire" && isRidingVisual && !f.combat.ko,
-        el === "fire" && isSpecialFlight,
-        isSpecialFlight ? fireSys.getFlightJetBlend() : fireSys.getHoverBlend(),
-        speedMs,
-        isSpecialFlight ? f.flightVy : f.jumpVy,
-        1,
-        rideSpatial
-      );
-      if (el === "fire" && !f.combat.ko) {
-        const hoverIgnite = fireSys.consumeHoverIgnite();
-        if (hoverIgnite > 0) {
-          soundEngine.triggerFireHoverIgnite(hoverIgnite, 1, rideSpatial);
-        }
-      }
-      const airScooterLift = airSys.updateAirScooter(
-        el === "air" && isRidingVisual,
-        el === "air" && isSpecialFlight,
-        f.pos.x,
-        isSpecialFlight ? f.flightAlt : f.jumpY,
-        f.pos.z,
-        f.heading,
-        speedMs,
-        dt
-      );
-      soundEngine.updateAirRideAudio(
-        `air-ride-${slotIdx}`,
-        el === "air" && isRidingVisual && !f.combat.ko,
-        el === "air" && isSpecialFlight,
-        isSpecialFlight ? airSys.getFlightBlend() : airSys.getScooterBlend(),
-        speedMs,
-        1,
-        rideSpatial
-      );
-      const iceRideLift = waterSys.updateIceRide(
-        el === "water" && isRidingVisual,
-        el === "water" && isSpecialFlight,
-        f.pos.x,
-        activeCharAlt,
-        f.pos.z,
-        f.heading,
-        speedMs,
-        dt
-      );
-      soundEngine.updateIceRideAudio(
-        `slot-${slotIdx}`,
-        el === "water" && isRidingVisual && !f.combat.ko,
-        waterSys.getIceRideBlend(),
-        speedMs,
-        el === "water" && isSpecialFlight,
-        waterSys.consumeIceTrailFrozen(),
-        1,
-        rideSpatial
-      );
-      f.currentRideLift = f.wasSpecialFlight && isSpecialFlight ? f.flightAlt : Math.max(
-        isNormalRide && el === "earth" ? groundFloorY + earthRideLift : 0,
-        fireHoverLift,
-        airScooterLift,
-        isNormalRide && el === "water" ? groundFloorY + iceRideLift : 0
-      );
-      if (slotIdx === getLocalPrimarySlotIdx()) {
-        const curHorizSpd = f.isAirborne ? Math.hypot(f.airVelX, f.airVelZ) : speedMs;
-        const curVertSpd = isSpecialFlight ? f.flightVy : f.jumpVy;
-        soundEngine.updateMovementAirAudio({
-          groundSpeedMs: speedMs,
-          sprintBlend: f.sprintHoldBlend,
-          airSpeedMs: curHorizSpd,
-          verticalSpeedMs: curVertSpd,
-          isFlying: isSpecialFlight && el !== "air" && el !== "fire" && !f.combat.ko,
-          isAirborne: f.isAirborne && !f.combat.ko,
-          diveBlend: f.fallDiveBlend,
-          isDodging: f.dodgeActive
-        });
-      }
       const meleeProgNow = f.meleeKind ? Math.min(1, f.meleeElapsed / Math.max(0.05, f.meleeDuration)) : 0;
       const isCrispCombat = f.meleeKind !== null || f.combat.reaction !== "none" || f.dodgeActive || f.flipActive;
       const isAerialFree = !isCrispCombat && (airFactor > 0.18 || isSpecialFlight && (el === "fire" || el === "air") && f.rockRideBlend > 0.45);
@@ -3845,6 +5136,27 @@ const Viewport3D = ({
                 _spatialScratch
               );
               emitKinesisSfx("melee_impact", slotIdx, el, mHit.counterHit ? 1.25 : 0.9);
+              if (propsRef.current.mode === "wifi" && networkSession.getRole() === "host") {
+                networkSession.sendHostCombatEvent("hit", {
+                  kind: "melee",
+                  attacker: slotIdx,
+                  victim: oSlot.index,
+                  element: el,
+                  damage: mHit.damage ?? 0,
+                  meleeKind: f.meleeKind,
+                  comboStep: f.meleeComboStep,
+                  hitWall: mHit.hitWall,
+                  counterHit: Boolean(mHit.counterHit),
+                  launch: Boolean(mHit.launch),
+                  shake: mHit.cameraShake,
+                  hitStop: mHit.hitStop,
+                  pos: {
+                    x: mHit.contactX ?? f.meleeLimbPos.x,
+                    y: mHit.contactY ?? f.meleeLimbPos.y,
+                    z: mHit.contactZ ?? f.meleeLimbPos.z
+                  }
+                });
+              }
               if (mHit.hitWall) {
                 f.pos.x -= Math.sin(f.heading) * 0.08;
                 f.pos.z -= Math.cos(f.heading) * 0.08;
@@ -3862,343 +5174,7 @@ const Viewport3D = ({
           }
         }
       }
-      if (waterSys.isRingRedirectActive() && (incapacitated || el !== "water")) {
-        if (f.activeAttack === "leg1") {
-          f.activeAttack = null;
-          f.attackElapsed = 0;
-        }
-        waterSys.interruptRingRedirect();
-      }
-      if (waterSys.isPunchPreReleaseActive() && (incapacitated || el !== "water")) {
-        if (f.activeAttack === "hand1") {
-          f.activeAttack = null;
-          f.attackElapsed = 0;
-        }
-        waterSys.interruptWaterPunchPreRelease();
-      }
-      if (waterSys.isOctopusMoveActive() && (incapacitated || el !== "water")) {
-        if (f.activeAttack === "hand2") {
-          f.activeAttack = null;
-          f.attackElapsed = 0;
-        }
-        waterSys.interruptOctopusWhips();
-      }
-      if (waterSys.isFreezePreReleaseActive() && (incapacitated || el !== "water")) {
-        if (f.activeAttack === "leg2") {
-          f.activeAttack = null;
-          f.attackElapsed = 0;
-        }
-        waterSys.interruptFreezePreRelease();
-      }
-      if (earthSys.isBoulderPreLaunchActive() && (incapacitated || el !== "earth")) {
-        if (f.activeAttack === "hand1" || f.activeAttack === "hand2" || f.activeAttack === "leg1" || f.activeAttack === "leg2") {
-          f.activeAttack = null;
-          f.attackElapsed = 0;
-        }
-        earthSys.interruptBoulderPreLaunch();
-      }
-      if (airSys.isPreLaunchActive() && (incapacitated || el !== "air")) {
-        if (f.activeAttack === "hand1" || f.activeAttack === "hand2" || f.activeAttack === "leg1" || f.activeAttack === "leg2") {
-          f.activeAttack = null;
-          f.attackElapsed = 0;
-        }
-        airSys.interruptPreLaunch();
-      }
-      if (fireSys.isPreLaunchActive() && (incapacitated || el !== "fire")) {
-        if (f.activeAttack === "hand1" || f.activeAttack === "hand2" || f.activeAttack === "leg1" || f.activeAttack === "leg2") {
-          f.activeAttack = null;
-          f.attackElapsed = 0;
-        }
-        fireSys.interruptPreLaunch();
-      }
-      earthSys.update(dt, aimTarget);
-      fireSys.update(dt, rig, f.heading, activeCam.quaternion, activeCam.position, aimTarget);
-      airSys.update(dt, rig, f.pos.x, f.pos.z, f.heading, aimTarget);
-      waterSys.update(
-        dt,
-        rig,
-        f.pos.x,
-        f.pos.z,
-        f.heading,
-        aimTarget,
-        el === "water" && !f.combat.ko,
-        f.chargingType !== null
-      );
-      _fighterSpatialScratch.x = f.pos.x;
-      _fighterSpatialScratch.y = curCharAlt + 1.05;
-      _fighterSpatialScratch.z = f.pos.z;
-      _fighterSpatialScratch.vx = f.velX;
-      _fighterSpatialScratch.vy = f.velY;
-      _fighterSpatialScratch.vz = f.velZ;
-      _fighterSpatialScratch.gainScale = isHuman ? 1 : 0.86;
-      const fighterSpatial = _fighterSpatialScratch;
-      if (slot.waterRingSoundOn || slot.waterPunchSoundOn || slot.waterOctopusSoundOn || slot.waterFreezeSoundOn) {
-        soundEngine.updateWaterVoiceSpatial(`slot-${slotIdx}`, fighterSpatial);
-      }
-      const ringDisturbed = waterSys.consumeRingRedirectDisturbed();
-      if (slot.waterRingSoundOn) {
-        if (ringDisturbed || el !== "water" || f.combat.ko) {
-          slot.waterRingSoundOn = false;
-          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
-        } else if (!waterSys.isRingRedirectActive()) {
-          slot.waterRingSoundOn = false;
-          soundEngine.stopWaterRingRedirect(`slot-${slotIdx}`, 0.05);
-        }
-      }
-      const punchDisturbed = waterSys.consumeWaterPunchDisturbed();
-      const punchSplashAmp = waterSys.consumeWaterPunchSplash();
-      if (slot.waterPunchSoundOn) {
-        if (punchDisturbed || el !== "water" || f.combat.ko) {
-          slot.waterPunchSoundOn = false;
-          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
-        } else if (punchSplashAmp > 0) {
-          slot.waterPunchSoundOn = false;
-          soundEngine.triggerWaterPunchSolidSplash(`slot-${slotIdx}`, punchSplashAmp, fighterSpatial);
-        } else if (!waterSys.isPunchMoveActive()) {
-          slot.waterPunchSoundOn = false;
-        }
-      } else if (punchSplashAmp > 0 && el === "water" && !f.combat.ko) {
-        soundEngine.triggerWaterPunchSolidSplash(`slot-${slotIdx}`, punchSplashAmp, fighterSpatial);
-      }
-      const octopusDisturbed = waterSys.consumeOctopusDisturbed();
-      if (slot.waterOctopusSoundOn) {
-        if (octopusDisturbed || el !== "water" || f.combat.ko) {
-          slot.waterOctopusSoundOn = false;
-          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
-        } else if (!waterSys.isOctopusMoveActive()) {
-          slot.waterOctopusSoundOn = false;
-          soundEngine.stopWaterRingRedirect(`slot-${slotIdx}`, 0.06);
-        }
-      }
-      if (el === "water" && !f.combat.ko && !octopusDisturbed) {
-        for (let w = 0; w < 6; w++) {
-          const whipSplashAmp = waterSys.consumeOctopusWhipSplash(w);
-          if (whipSplashAmp > 0) {
-            soundEngine.triggerWaterOctopusWhipSplash(`slot-${slotIdx}`, w, whipSplashAmp, fighterSpatial);
-          }
-        }
-      }
-      const freezeDisturbed = waterSys.consumeFreezeDisturbed();
-      const freezeRayAmp = waterSys.consumeFreezeRaySurge();
-      if (slot.waterFreezeSoundOn) {
-        if (freezeDisturbed || el !== "water" || f.combat.ko) {
-          slot.waterFreezeSoundOn = false;
-          soundEngine.cutWaterRingRedirect(`slot-${slotIdx}`, true, fighterSpatial);
-        } else if (freezeRayAmp > 0) {
-          slot.waterFreezeSoundOn = false;
-          soundEngine.triggerFreezeRaySurge(`slot-${slotIdx}`, freezeRayAmp, fighterSpatial);
-        } else if (!waterSys.isFreezeMoveActive()) {
-          slot.waterFreezeSoundOn = false;
-        }
-      } else if (freezeRayAmp > 0 && el === "water" && !f.combat.ko && !freezeDisturbed) {
-        soundEngine.triggerFreezeRaySurge(`slot-${slotIdx}`, freezeRayAmp, fighterSpatial);
-      }
-      if (el === "water" && !f.combat.ko && !freezeDisturbed) {
-        for (let si = 0; si < 8; si++) {
-          const spikeAmp = waterSys.consumeFreezeSpikeErupt(si);
-          if (spikeAmp > 0) {
-            soundEngine.triggerFreezeSpikeErupt(`slot-${slotIdx}`, si, spikeAmp, fighterSpatial);
-          }
-        }
-      }
-      const earthDisturbed = earthSys.consumeBoulderDisturbed();
-      const earthStompAmp = earthSys.consumeEarthStomp();
-      const earthRiseAmp = earthSys.consumeBoulderRise();
-      if (slot.earthPunchSoundOn && (earthDisturbed || el !== "earth" || f.combat.ko)) {
-        slot.earthPunchSoundOn = false;
-        earthSys.getBoulderRisePos(_spatialVecTmp);
-        _spatialScratch.x = _spatialVecTmp.x;
-        _spatialScratch.y = _spatialVecTmp.y;
-        _spatialScratch.z = _spatialVecTmp.z;
-        _spatialScratch.vx = 0;
-        _spatialScratch.vy = 0;
-        _spatialScratch.vz = 0;
-        _spatialScratch.gainScale = isHuman ? 1 : 0.86;
-        soundEngine.cutEarthMove(`earth-${slotIdx}`, earthDisturbed, _spatialScratch);
-      } else if (slot.earthPunchSoundOn) {
-        earthSys.getBoulderRisePos(_spatialVecTmp);
-        _spatialScratch.x = _spatialVecTmp.x;
-        _spatialScratch.y = _spatialVecTmp.y;
-        _spatialScratch.z = _spatialVecTmp.z;
-        _spatialScratch.vx = f.velX;
-        _spatialScratch.vy = f.velY;
-        _spatialScratch.vz = f.velZ;
-        _spatialScratch.gainScale = isHuman ? 1 : 0.86;
-        soundEngine.updateEarthVoiceSpatial(`earth-${slotIdx}`, _spatialScratch);
-      }
-      if (el === "earth" && !f.combat.ko && !earthDisturbed) {
-        if (earthStompAmp > 0) {
-          earthSys.getEarthStompPos(_spatialVecTmp);
-          _spatialScratch.x = _spatialVecTmp.x;
-          _spatialScratch.y = _spatialVecTmp.y;
-          _spatialScratch.z = _spatialVecTmp.z;
-          _spatialScratch.vx = 0;
-          _spatialScratch.vy = 0;
-          _spatialScratch.vz = 0;
-          _spatialScratch.gainScale = isHuman ? 1 : 0.88;
-          soundEngine.triggerEarthStomp(earthStompAmp, 1, _spatialScratch);
-        }
-        if (earthRiseAmp > 0) {
-          slot.earthPunchSoundOn = true;
-          earthSys.getBoulderRisePos(_spatialVecTmp);
-          _spatialScratch.x = _spatialVecTmp.x;
-          _spatialScratch.y = _spatialVecTmp.y;
-          _spatialScratch.z = _spatialVecTmp.z;
-          _spatialScratch.vx = 0;
-          _spatialScratch.vy = 0;
-          _spatialScratch.vz = 0;
-          _spatialScratch.gainScale = isHuman ? 1 : 0.88;
-          soundEngine.playEarthGroundRise(`earth-${slotIdx}`, earthRiseAmp, 1, _spatialScratch);
-        }
-        let earthThrow = earthSys.consumeBoulderThrowSwing();
-        while (earthThrow) {
-          slot.earthPunchSoundOn = false;
-          soundEngine.triggerEarthThrowSwing(`earth-${slotIdx}`, earthThrow.intensity, 1, earthThrow);
-          earthThrow = earthSys.consumeBoulderThrowSwing();
-        }
-        let quakeSpike = earthSys.consumeQuakeSpike();
-        while (quakeSpike) {
-          soundEngine.triggerEarthQuakeSpike(
-            quakeSpike.index,
-            quakeSpike.total,
-            quakeSpike.intensity,
-            1,
-            quakeSpike
-          );
-          quakeSpike = earthSys.consumeQuakeSpike();
-        }
-      }
-      if (!f.combat.ko) {
-        let earthBreak = earthSys.consumeBoulderBreak();
-        while (earthBreak) {
-          soundEngine.triggerEarthBoulderSmash(earthBreak.intensity, 1, earthBreak);
-          earthBreak = earthSys.consumeBoulderBreak();
-        }
-      }
-      if (airSys.getShotSpatial(_spatialMovTmp)) {
-        soundEngine.updateAirVoiceSpatial(`air-shot-${slotIdx}`, _spatialMovTmp);
-      }
-      if (airSys.getTornadoSpatial(_spatialMovTmp)) {
-        soundEngine.updateAirVoiceSpatial(`air-tornado-${slotIdx}`, _spatialMovTmp);
-      }
-      if (slot.airFlowShieldSoundOn) {
-        soundEngine.updateAirVoiceSpatial(`air-flow-${slotIdx}`, fighterSpatial);
-      }
-      const shotRelCharge = airSys.consumeShotRelease();
-      if (shotRelCharge >= 0 && el === "air" && !f.combat.ko) {
-        slot.airShotSoundOn = false;
-        const hasShot = airSys.getShotSpatial(_spatialMovTmp);
-        soundEngine.triggerAirShotRelease(
-          `air-shot-${slotIdx}`,
-          shotRelCharge,
-          1,
-          hasShot ? _spatialMovTmp : fighterSpatial
-        );
-      } else if (slot.airShotSoundOn && (!airSys.isShotActive() || el !== "air" || f.combat.ko)) {
-        slot.airShotSoundOn = false;
-        soundEngine.cutAirVoice(`air-shot-${slotIdx}`);
-      }
-      const torRelCharge = airSys.consumeTornadoRelease();
-      if (torRelCharge >= 0 && el === "air" && !f.combat.ko) {
-        const hasTor = airSys.getTornadoSpatial(_spatialMovTmp);
-        soundEngine.triggerAirTornadoLoop(
-          `air-tornado-${slotIdx}`,
-          torRelCharge,
-          3.8 + torRelCharge * 3.2,
-          1,
-          hasTor ? _spatialMovTmp : fighterSpatial
-        );
-      }
-      if (slot.airTornadoSoundOn && (!airSys.isTornadoActive() || el !== "air" || f.combat.ko)) {
-        slot.airTornadoSoundOn = false;
-        soundEngine.cutAirVoice(`air-tornado-${slotIdx}`);
-      }
-      const shieldBroken = airSys.consumeFlowShieldBroken();
-      if (slot.airFlowShieldSoundOn && (shieldBroken || !airSys.isFlowShieldActive() || el !== "air" || f.combat.ko)) {
-        slot.airFlowShieldSoundOn = false;
-        soundEngine.cutAirVoice(`air-flow-${slotIdx}`);
-      }
-      if (slot.airVortexSoundOn && (!airSys.isPushActive() || el !== "air" || f.combat.ko)) {
-        slot.airVortexSoundOn = false;
-        soundEngine.cutAirVoice(`air-push-${slotIdx}`);
-      }
-      if (!f.combat.ko) {
-        let airImp = airSys.consumeAirImpact();
-        while (airImp) {
-          soundEngine.playAirImpact(
-            airImp.intensity,
-            1,
-            airImp.hasPos ? airImp : fighterSpatial
-          );
-          airImp = airSys.consumeAirImpact();
-        }
-      }
-      if (slot.fireStreamSoundOn) {
-        soundEngine.updateFireVoiceSpatial(`fire-stream-${slotIdx}`, fighterSpatial);
-      }
-      if (slot.fireBarrageSoundOn) {
-        soundEngine.updateFireVoiceSpatial(`fire-barrage-${slotIdx}`, fighterSpatial);
-      }
-      if (slot.fireShieldSoundOn) {
-        soundEngine.updateFireVoiceSpatial(`fire-shield-${slotIdx}`, fighterSpatial);
-      }
-      if (slot.fireKickSoundOn) {
-        soundEngine.updateFireVoiceSpatial(`fire-kick-${slotIdx}`, fighterSpatial);
-      }
-      if (slot.fireSpecialSoundOn) {
-        soundEngine.updateFireVoiceSpatial(`fire-spec-${slotIdx}`, fighterSpatial);
-      }
-      if (slot.fireStreamSoundOn && (!fireSys.isStreamActive() || el !== "fire" || f.combat.ko || incapacitated)) {
-        slot.fireStreamSoundOn = false;
-        soundEngine.cutFireVoice(`fire-stream-${slotIdx}`);
-      }
-      if (slot.fireBarrageSoundOn && (!fireSys.isBarragePreLaunchActive() || el !== "fire" || f.combat.ko || incapacitated)) {
-        slot.fireBarrageSoundOn = false;
-        if (el !== "fire" || f.combat.ko || incapacitated) {
-          soundEngine.cutFireVoice(`fire-barrage-${slotIdx}`);
-        }
-      }
-      const fireShieldBroken = fireSys.consumeShieldBroken();
-      if (slot.fireShieldSoundOn && (fireShieldBroken || !fireSys.isShieldActive() || el !== "fire" || f.combat.ko)) {
-        slot.fireShieldSoundOn = false;
-        soundEngine.cutFireVoice(`fire-shield-${slotIdx}`);
-      }
-      if (slot.fireKickSoundOn && (el !== "fire" || f.combat.ko || incapacitated)) {
-        slot.fireKickSoundOn = false;
-        soundEngine.cutFireVoice(`fire-kick-${slotIdx}`);
-      } else if (slot.fireKickSoundOn && !fireSys.isKickWaveActive()) {
-        slot.fireKickSoundOn = false;
-      }
-      if (slot.fireSpecialSoundOn && (el !== "fire" || f.combat.ko || incapacitated)) {
-        slot.fireSpecialSoundOn = false;
-        soundEngine.cutFireVoice(`fire-spec-${slotIdx}`);
-      }
-      if (!f.combat.ko) {
-        let fireLaunch = fireSys.consumeFireLaunch();
-        while (fireLaunch) {
-          if (fireLaunch.kind === "absorbed") {
-            slot.fireSpecialSoundOn = false;
-            soundEngine.cutFireVoice(`fire-spec-${slotIdx}`);
-            soundEngine.triggerFireBlast(1, 0.68, 1, fireLaunch);
-          } else if (fireLaunch.attackType === "leg2") {
-            soundEngine.playMeleeSwing("kick", Math.round(fireLaunch.charge), 0.9, fireLaunch);
-            soundEngine.triggerFireBlast(fireLaunch.charge, 0.86, 1, fireLaunch);
-          } else {
-            soundEngine.triggerFireBlast(fireLaunch.charge, 1.02, 1, fireLaunch);
-          }
-          fireLaunch = fireSys.consumeFireLaunch();
-        }
-        let fireImp = fireSys.consumeFireImpact();
-        while (fireImp) {
-          soundEngine.playFireImpact(
-            fireImp.intensity,
-            fireImp.isSteam,
-            1,
-            fireImp.hasPos ? fireImp : fighterSpatial
-          );
-          fireImp = fireSys.consumeFireImpact();
-        }
-      }
+      stepSlotBendingVisualsAndAudio(slotIdx, incapacitated, curCharAlt, aimTarget, activeCam, dt);
       return totalVerticalLift;
     }
     function buildTrapParticipant(s) {
@@ -4781,6 +5757,474 @@ const Viewport3D = ({
       combatVfx,
       false
     );
+    const SUPERHERO_LAND_DUR_PUPPET = 0.88;
+    const EARTH_RISE_ANIM_DUR_PUPPET = 0.52;
+    function applyJoinerInterpolatedPuppetState(renderTargetMs, localPrimIdx, dt) {
+      if (wifiSnapBuffer.length === 0) return;
+      let entryA = wifiSnapBuffer[0];
+      let entryB = wifiSnapBuffer[wifiSnapBuffer.length - 1];
+      let alpha = 0;
+      if (renderTargetMs <= entryA.recvMs) {
+        entryB = entryA;
+        alpha = 0;
+      } else if (renderTargetMs >= entryB.recvMs) {
+        entryA = entryB;
+        alpha = 1;
+      } else {
+        for (let bi = 0; bi < wifiSnapBuffer.length - 1; bi++) {
+          const cur = wifiSnapBuffer[bi];
+          const nxt = wifiSnapBuffer[bi + 1];
+          if (renderTargetMs >= cur.recvMs && renderTargetMs <= nxt.recvMs) {
+            entryA = cur;
+            entryB = nxt;
+            alpha = THREE.MathUtils.clamp(
+              (renderTargetMs - cur.recvMs) / Math.max(1, nxt.recvMs - cur.recvMs),
+              0,
+              1
+            );
+            break;
+          }
+        }
+      }
+      const snapA = entryA.snap;
+      const snapB = entryB.snap;
+      if (typeof snapB.round === "number" && snapB.round > 0) currentRound = snapB.round;
+      if (typeof snapB.roundScoreA === "number") roundScoreA = snapB.roundScoreA;
+      else if (typeof snapB.scoreA === "number") roundScoreA = snapB.scoreA;
+      if (typeof snapB.roundScoreB === "number") roundScoreB = snapB.roundScoreB;
+      else if (typeof snapB.scoreB === "number") roundScoreB = snapB.scoreB;
+      if (Array.isArray(snapB.ffaScores)) {
+        for (let fi = 0; fi < Math.min(4, snapB.ffaScores.length); fi++) {
+          ffaScores[fi] = Number(snapB.ffaScores[fi] ?? 0);
+        }
+      }
+      if (typeof snapB.timeRemainingSec === "number") {
+        roundTimeRemaining = snapB.timeRemainingSec;
+      }
+      if (snapB.roundWinner !== void 0) roundWinner = snapB.roundWinner ?? null;
+      if (snapB.matchWinner !== void 0) matchWinner = snapB.matchWinner ?? null;
+      if (snapB.matchWinnerLabel !== void 0) {
+        matchWinnerLabel = snapB.matchWinnerLabel ?? void 0;
+      }
+      if (snapB.clashText !== void 0) {
+        clashBannerText = snapB.clashText ?? null;
+      }
+      if (typeof snapB.trapCutsceneActive === "boolean") {
+        wifiPuppetTrapCutscene = snapB.trapCutsceneActive;
+      }
+      if (typeof snapB.koActive === "boolean") {
+        koMoment.active = snapB.koActive;
+        const localTeam = slots[localPrimIdx]?.team ?? "A";
+        if (snapB.koWinnerTeam) {
+          koMoment.winnerTeam = snapB.koWinnerTeam;
+          koMoment.winner = snapB.koWinnerTeam === localTeam ? "player" : "enemy";
+        } else if (snapB.koWinner) {
+          koMoment.winner = snapB.koWinner;
+        }
+        if (typeof snapB.koDuration === "number") koMoment.duration = snapB.koDuration;
+        if (typeof snapB.koFocusSlot === "number") koMoment.focusSlot = snapB.koFocusSlot;
+        const koElA = typeof snapA.koElapsed === "number" ? snapA.koElapsed : snapB.koElapsed ?? 0;
+        const koElB = typeof snapB.koElapsed === "number" ? snapB.koElapsed : koElA;
+        koMoment.elapsed = koElB < koElA ? koElB : THREE.MathUtils.lerp(koElA, koElB, alpha);
+      }
+      for (let i = 0; i < MAX_FIGHTERS; i++) {
+        const s = slots[i];
+        if (!s.active) continue;
+        const srcA = snapA.slots?.[i];
+        const srcB = snapB.slots?.[i];
+        if (!srcB && !srcA) continue;
+        const sA = srcA ?? srcB;
+        const sB = srcB ?? srcA;
+        const sRef = alpha >= 0.5 ? sB : sA;
+        const jumpSnap = Math.hypot(sB.x - sA.x, sB.z - sA.z) > 4.5;
+        const interpX = jumpSnap ? sB.x : THREE.MathUtils.lerp(sA.x, sB.x, alpha);
+        const interpZ = jumpSnap ? sB.z : THREE.MathUtils.lerp(sA.z, sB.z, alpha);
+        const interpHeading = jumpSnap ? sB.heading : sA.heading + shortestAngleDiff(sA.heading, sB.heading) * alpha;
+        const rootYawA = typeof sA.rootYaw === "number" ? sA.rootYaw : sA.heading;
+        const rootYawB = typeof sB.rootYaw === "number" ? sB.rootYaw : sB.heading;
+        const interpRootYaw = jumpSnap ? rootYawB : rootYawA + shortestAngleDiff(rootYawA, rootYawB) * alpha;
+        const yA = sA.y ?? sA.flightState?.flightAlt ?? sA.flightState?.jumpY ?? 0;
+        const yB = sB.y ?? sB.flightState?.flightAlt ?? sB.flightState?.jumpY ?? 0;
+        const interpTrackedY = jumpSnap ? yB : THREE.MathUtils.lerp(yA, yB, alpha);
+        const f = s.sim;
+        const el = s.element;
+        f.pos.x = interpX;
+        f.pos.z = interpZ;
+        f.heading = interpHeading;
+        f.velX = sB.vx ?? 0;
+        f.velY = sB.vy ?? 0;
+        f.velZ = sB.vz ?? 0;
+        if (typeof sB.maxHp === "number" && sB.maxHp > 0) f.combat.maxHp = sB.maxHp;
+        if (typeof sB.maxEnergy === "number" && sB.maxEnergy > 0) f.combat.maxEnergy = sB.maxEnergy;
+        f.combat.hp = THREE.MathUtils.clamp(Number(sB.hp) || 0, 0, f.combat.maxHp);
+        f.combat.energy = THREE.MathUtils.clamp(Number(sB.energy) || 0, 0, f.combat.maxEnergy);
+        f.combat.ko = Boolean(sB.ko);
+        f.combat.reaction = sRef.reaction ?? "none";
+        f.combat.reactionDuration = sRef.reactionDuration ?? 0.34;
+        const rAgeA = sA.reactionAge ?? 0;
+        const rAgeB = sB.reactionAge ?? 0;
+        f.combat.reactionAge = rAgeB < rAgeA ? rAgeB : THREE.MathUtils.lerp(rAgeA, rAgeB, alpha);
+        if (sRef.reactionStyle) f.combat.reactionStyle = sRef.reactionStyle;
+        f.combat.reactionHitLocalX = sRef.reactionHitLocalX ?? 0;
+        f.combat.reactionHitRelY = sRef.reactionHitRelY ?? 1;
+        f.combat.reactionHitLocalZ = sRef.reactionHitLocalZ ?? 1;
+        f.combat.reactionKipUp = Boolean(sRef.reactionKipUp);
+        f.activeAttack = sRef.activeAttack ?? null;
+        const atkElA = sA.attackElapsed ?? 0;
+        const atkElB = sB.attackElapsed ?? 0;
+        f.attackElapsed = atkElB < atkElA ? atkElB : THREE.MathUtils.lerp(atkElA, atkElB, alpha);
+        f.meleeKind = sRef.meleeKind ?? null;
+        f.meleeComboStep = sRef.meleeComboStep ?? 0;
+        f.meleeVariant = sRef.meleeVariant ?? 0;
+        f.meleeDuration = sRef.meleeDuration ?? 0.34;
+        const mElA = sA.meleeElapsed ?? 0;
+        const mElB = sB.meleeElapsed ?? 0;
+        f.meleeElapsed = mElB < mElA ? mElB : THREE.MathUtils.lerp(mElA, mElB, alpha);
+        f.chargingType = sRef.chargingType ?? null;
+        f.chargeLevel = THREE.MathUtils.lerp(sA.chargeLevel ?? 0, sB.chargeLevel ?? 0, alpha);
+        s.isChargingThisFrame = f.chargingType !== null;
+        const rMode = sRef.rideMode ?? "none";
+        wifiPuppetRideModes[i] = rMode;
+        s.remoteRideMode = rMode;
+        const fs = sRef.flightState;
+        const isSpecialFlight = Boolean(fs?.isSpecialFlight || rMode === "special");
+        const isNormalRide = rMode === "normal" && !(fs?.isAirborne ?? false) && !f.combat.ko;
+        const isRidingVisual = isNormalRide || isSpecialFlight;
+        f.isAirborne = Boolean(fs?.isAirborne);
+        f.wasSpecialFlight = isSpecialFlight;
+        f.flightAlt = isSpecialFlight ? interpTrackedY : fs?.flightAlt ?? 0;
+        f.jumpY = isSpecialFlight ? fs?.jumpY ?? 0 : interpTrackedY;
+        f.jumpVy = THREE.MathUtils.lerp(sA.flightState?.jumpVy ?? 0, sB.flightState?.jumpVy ?? 0, alpha);
+        f.flightVy = THREE.MathUtils.lerp(sA.flightState?.flightVy ?? 0, sB.flightState?.flightVy ?? 0, alpha);
+        f.fallDiveBlend = THREE.MathUtils.lerp(
+          sA.flightState?.fallDiveBlend ?? 0,
+          sB.flightState?.fallDiveBlend ?? 0,
+          alpha
+        );
+        f.earthCatchFalling = Boolean(fs?.earthCatchFalling);
+        f.currentRideLift = fs?.currentRideLift ?? 0;
+        f.landingCompression = THREE.MathUtils.lerp(
+          sA.flightState?.landingCompression ?? 0,
+          sB.flightState?.landingCompression ?? 0,
+          alpha
+        );
+        const groundFl = fs?.groundFloorY ?? 0;
+        wifiPuppetGroundFloors[i] = groundFl;
+        f.dodgeActive = Boolean(sRef.dodgeActive);
+        f.dodgeDir = sRef.dodgeDir === -1 ? -1 : 1;
+        const dElA = sA.dodgeElapsed ?? 0;
+        const dElB = sB.dodgeElapsed ?? 0;
+        f.dodgeElapsed = dElB < dElA ? dElB : THREE.MathUtils.lerp(dElA, dElB, alpha);
+        f.flipActive = Boolean(sRef.flipActive);
+        const flElA = sA.flipElapsed ?? 0;
+        const flElB = sB.flipElapsed ?? 0;
+        f.flipElapsed = flElB < flElA ? flElB : THREE.MathUtils.lerp(flElA, flElB, alpha);
+        f.specialPoseTimer = THREE.MathUtils.lerp(
+          sA.specialPoseTimer ?? 0,
+          sB.specialPoseTimer ?? 0,
+          alpha
+        );
+        f.earthRiseAnimTimer = THREE.MathUtils.lerp(
+          sA.earthRiseAnimTimer ?? 0,
+          sB.earthRiseAnimTimer ?? 0,
+          alpha
+        );
+        f.superheroLandTimer = THREE.MathUtils.lerp(
+          sA.superheroLandTimer ?? 0,
+          sB.superheroLandTimer ?? 0,
+          alpha
+        );
+        f.landAnimTimer = THREE.MathUtils.lerp(
+          sA.landAnimTimer ?? 0,
+          sB.landAnimTimer ?? 0,
+          alpha
+        );
+        f.landAnimVariant = sRef.landAnimVariant ?? 0;
+        f.landAnimDur = sRef.landAnimDur ?? 0.54;
+        f.landAnimIntensity = sRef.landAnimIntensity ?? 1;
+        f.smoothedMag = THREE.MathUtils.lerp(sA.smoothedMag ?? 0, sB.smoothedMag ?? 0, alpha);
+        const gpA = sA.gaitPhase ?? 0;
+        const gpB = sB.gaitPhase ?? 0;
+        f.gaitPhase = gpB < gpA ? gpB : THREE.MathUtils.lerp(gpA, gpB, alpha);
+        f.sprintHoldBlend = THREE.MathUtils.lerp(
+          sA.sprintHoldBlend ?? 0,
+          sB.sprintHoldBlend ?? 0,
+          alpha
+        );
+        f.brakeIntensity = THREE.MathUtils.lerp(
+          sA.brakeIntensity ?? 0,
+          sB.brakeIntensity ?? 0,
+          alpha
+        );
+        f.brakeSide = sRef.brakeSide ?? 1;
+        f.smoothedHeadingVel = THREE.MathUtils.lerp(
+          sA.smoothedHeadingVel ?? 0,
+          sB.smoothedHeadingVel ?? 0,
+          alpha
+        );
+        f.accelLean = THREE.MathUtils.lerp(sA.accelLean ?? 0, sB.accelLean ?? 0, alpha);
+        wifiPuppetTrappedBy[i] = sB.trappedByElement ?? null;
+        wifiPuppetTrapBreak[i] = sB.trapBreakProgress ?? 0;
+        wifiPuppetBreakPulses[i] = sRef.trapVictimBreakPulse ?? 0;
+        if (i !== localPrimIdx && typeof sB.focusedTargetSlot === "number") {
+          s.focusedTargetSlot = sB.focusedTargetSlot;
+        }
+        const isTrappedVictim = Boolean(sRef.trapVictimHeld);
+        const isTrapCasterPose = Boolean(sRef.trapCasterActive);
+        const trapElNow = sRef.trapElement ?? null;
+        const airFactor = f.earthCatchFalling ? 0.5 : f.isAirborne ? Math.min(1, Math.max(0, f.jumpY - groundFl) / 0.28) : 0;
+        f.rockRideBlend = isRidingVisual ? f.earthCatchFalling ? 0.14 : 1 : 0;
+        let reactionLift = 0;
+        let knockdownBlend = 0;
+        let dodgeHopLift = 0;
+        let attackLift = 0;
+        let flightLift = 0;
+        let flipPitchDeg = null;
+        let trapLiftY = 0;
+        let isLandRolling = false;
+        let rollGroundBlend = 0;
+        if (f.combat.reaction !== "none") {
+          Object.assign(f.targetAngles, NEUTRAL_POSE);
+          const prog = f.combat.reactionDuration > 0 ? Math.min(1, f.combat.reactionAge / f.combat.reactionDuration) : 1;
+          const rPose = applyCombatReactionPose(
+            f.combat.reaction,
+            prog,
+            elapsed,
+            f.targetAngles,
+            f.combat.reactionStyle,
+            f.combat.reactionHitLocalX,
+            f.combat.reactionHitRelY,
+            f.combat.reactionHitLocalZ,
+            f.combat.ko,
+            f.combat.reactionKipUp
+          );
+          knockdownBlend = rPose.knockdownBlend;
+          reactionLift = rPose.bounceLift;
+        } else if (isTrappedVictim && trapElNow) {
+          Object.assign(f.targetAngles, NEUTRAL_POSE);
+          const tv = applyTrappedVictimPose(
+            trapElNow,
+            el,
+            elapsed,
+            sRef.trapVictimEntryBlend ?? 1,
+            sRef.trapVictimBreakPulse ?? 0,
+            sRef.trapVictimBreakTapCount ?? 0,
+            f.targetAngles
+          );
+          trapLiftY = tv.liftY;
+          f.targetAngles.pelvisPitch += tv.spinTiltPitch;
+        } else if (isTrapCasterPose && trapElNow) {
+          Object.assign(f.targetAngles, NEUTRAL_POSE);
+          applyTrapCastPose(
+            trapElNow,
+            sRef.trapCasterPoseProgress ?? 0.5,
+            elapsed,
+            Boolean(sRef.trapCasterOpeningGround),
+            f.targetAngles
+          );
+        } else if (f.dodgeActive) {
+          const dp = Math.min(1, f.dodgeElapsed / 0.32);
+          Object.assign(f.targetAngles, NEUTRAL_POSE);
+          const dodgeRes = applyDodgePose(f.dodgeDir, dp, f.targetAngles);
+          if (f.chargingType !== null) {
+            const cPulse = Math.sin(elapsed * 11) * 2.2;
+            f.targetAngles.rightShoulderPitch = THREE.MathUtils.lerp(
+              f.targetAngles.rightShoulderPitch,
+              28 + f.chargeLevel * 12 + cPulse,
+              0.55
+            );
+            f.targetAngles.rightShoulderRoll = THREE.MathUtils.lerp(
+              f.targetAngles.rightShoulderRoll,
+              20 + f.chargeLevel * 8,
+              0.55
+            );
+            f.targetAngles.rightElbow = THREE.MathUtils.lerp(f.targetAngles.rightElbow, 114, 0.6);
+            f.targetAngles.fingerCurl = THREE.MathUtils.lerp(
+              f.targetAngles.fingerCurl,
+              el === "air" || el === "water" ? 22 : 84,
+              0.5
+            );
+          }
+          if (f.activeAttack) {
+            const progress = f.attackElapsed / getAttackDuration(el, f.activeAttack);
+            applyAttackOverlay(el, f.activeAttack, progress, 1, f.targetAngles, f.fallDiveBlend);
+          } else if (f.meleeKind) {
+            const mProg = Math.min(1, f.meleeElapsed / Math.max(0.05, f.meleeDuration));
+            applyMeleeComboPose(
+              el,
+              f.meleeKind,
+              f.meleeComboStep,
+              mProg,
+              true,
+              f.targetAngles,
+              f.fallDiveBlend,
+              f.meleeVariant
+            );
+          }
+          dodgeHopLift = dodgeRes.hopLift;
+        } else if (f.flipActive) {
+          const fp = Math.min(1, f.flipElapsed / 0.56);
+          Object.assign(f.targetAngles, NEUTRAL_POSE);
+          const flipRes = applyDoubleJumpFlipPose(fp, f.targetAngles);
+          flipPitchDeg = flipRes.flipPitchDeg;
+        } else {
+          const heightAboveGround = Math.max(0, interpTrackedY - groundFl);
+          const loco = computeLocomotionPose(
+            {
+              element: el,
+              magnitude: f.smoothedMag,
+              phase: f.gaitPhase,
+              time: elapsed,
+              turnLean: f.smoothedHeadingVel,
+              accelLean: f.accelLean,
+              landingCompression: f.landingCompression,
+              crouching: false,
+              rockRideBlend: f.rockRideBlend,
+              specialRideActive: isSpecialFlight,
+              airFactor,
+              vy: isSpecialFlight ? f.flightVy : f.jumpVy,
+              heightAboveGround,
+              fallDiveBlend: f.fallDiveBlend,
+              brakeIntensity: f.brakeIntensity,
+              brakeSide: f.brakeSide,
+              sprintHoldBlend: f.sprintHoldBlend
+            },
+            f.targetAngles
+          );
+          flightLift = loco.verticalLift;
+          if (f.chargingType !== null) {
+            applyChargePose(
+              el,
+              f.chargingType,
+              f.chargeLevel,
+              elapsed,
+              f.targetAngles,
+              f.smoothedMag > 0.08 || isRidingVisual || f.isAirborne,
+              f.isAirborne && !isRidingVisual,
+              f.fallDiveBlend
+            );
+          }
+          if (f.specialPoseTimer > 0 && !f.activeAttack && !f.meleeKind) {
+            const spDur = el === "earth" ? 0.78 : 0.52;
+            applySpecialPose(el, 1 - f.specialPoseTimer / spDur, f.targetAngles, f.fallDiveBlend);
+          } else if (f.earthRiseAnimTimer > 0 && el === "earth" && !f.activeAttack && !f.meleeKind) {
+            applyEarthRiseTriggerPose(
+              1 - f.earthRiseAnimTimer / EARTH_RISE_ANIM_DUR_PUPPET,
+              f.targetAngles,
+              f.earthCatchFalling || f.fallDiveBlend > 0.08
+            );
+          } else if (f.superheroLandTimer > 0 && !f.activeAttack && !f.meleeKind) {
+            applySuperheroLandingPose(
+              1 - f.superheroLandTimer / SUPERHERO_LAND_DUR_PUPPET,
+              f.targetAngles
+            );
+          } else if (f.landAnimTimer > 0 && !f.activeAttack && !f.meleeKind && f.chargingType === null) {
+            const lProg = 1 - f.landAnimTimer / Math.max(0.1, f.landAnimDur);
+            const lRes = applyVelocityLandingPose(
+              f.landAnimVariant,
+              lProg,
+              f.landAnimIntensity,
+              f.targetAngles
+            );
+            if (lRes.flipPitchDeg !== null) {
+              flipPitchDeg = lRes.flipPitchDeg;
+              isLandRolling = true;
+            }
+            rollGroundBlend = lRes.rollGroundBlend;
+            flightLift += lRes.rollLiftOffset;
+          }
+          if (f.activeAttack) {
+            const progress = f.attackElapsed / getAttackDuration(el, f.activeAttack);
+            const isRootedStrike = !f.isAirborne && (el === "earth" && (f.activeAttack === "leg1" || f.activeAttack === "leg2") || (el === "fire" || el === "water") && f.activeAttack === "leg2");
+            const lowerBodyStanceWeight = Math.max(
+              THREE.MathUtils.smoothstep(f.rockRideBlend, 0.15, 0.48),
+              f.isAirborne ? 1 : 0,
+              (isRootedStrike ? 0 : 1) * THREE.MathUtils.smoothstep(f.smoothedMag, 0.04, 0.24)
+            );
+            const atkResult = applyAttackOverlay(
+              el,
+              f.activeAttack,
+              progress,
+              lowerBodyStanceWeight,
+              f.targetAngles,
+              f.fallDiveBlend
+            );
+            attackLift = atkResult.verticalLift * (1 - airFactor * 0.72);
+          } else if (f.meleeKind) {
+            const mProg = Math.min(1, f.meleeElapsed / Math.max(0.05, f.meleeDuration));
+            const keepStance = f.rockRideBlend > 0.35;
+            const mRes = applyMeleeComboPose(
+              el,
+              f.meleeKind,
+              f.meleeComboStep,
+              mProg,
+              keepStance,
+              f.targetAngles,
+              f.fallDiveBlend,
+              f.meleeVariant
+            );
+            attackLift = mRes.verticalLift * (1 - airFactor * 0.72);
+          }
+        }
+        const meleeProgNow = f.meleeKind ? Math.min(1, f.meleeElapsed / Math.max(0.05, f.meleeDuration)) : 0;
+        const isCrispCombat = f.meleeKind !== null || f.combat.reaction !== "none" || f.dodgeActive || f.flipActive;
+        const isAerialFree = !isCrispCombat && (airFactor > 0.18 || isSpecialFlight && (el === "fire" || el === "air") && f.rockRideBlend > 0.45);
+        const jointFreq = f.dodgeActive ? 23 : f.flipActive ? 22 : f.combat.reaction !== "none" ? f.combat.reaction === "hitstun" ? 28 : 19 : f.meleeKind ? meleeProgNow < 0.52 ? 25 : 20 : f.activeAttack ? 22 : isAerialFree ? 13.2 : 14.5;
+        if (flipPitchDeg !== null) {
+          f.targetAngles.pelvisPitch = flipPitchDeg;
+          f.jointVelocities.pelvisPitch = 0;
+        } else if (Math.abs(f.currentAngles.pelvisPitch) > 180) {
+          f.currentAngles.pelvisPitch = ((f.currentAngles.pelvisPitch + 180) % 360 + 360) % 360 - 180;
+          f.jointVelocities.pelvisPitch = 0;
+        }
+        stepHumanJoints(
+          f.currentAngles,
+          f.jointVelocities,
+          f.targetAngles,
+          jointFreq,
+          Math.max(1e-3, dt),
+          isCrispCombat,
+          isAerialFree
+        );
+        if (flipPitchDeg !== null) {
+          f.currentAngles.pelvisPitch = flipPitchDeg;
+          f.jointVelocities.pelvisPitch = 0;
+        }
+        const totalVerticalLift = interpTrackedY + trapLiftY + reactionLift + dodgeHopLift + ((f.activeAttack || f.meleeKind) && f.combat.reaction === "none" && !f.dodgeActive && !f.flipActive ? attackLift : flightLift);
+        const aerialClampRelease = Math.max(
+          airFactor,
+          isSpecialFlight && (el === "fire" || el === "air") ? f.rockRideBlend : 0
+        );
+        const rollRelease = Math.max(isLandRolling ? 1 : 0, rollGroundBlend);
+        const skipClampNow = f.flipActive || trapLiftY > 0.12;
+        const groundClampWeight = skipClampNow ? 0 : Math.max(0, (1 - aerialClampRelease) * (1 - rollRelease));
+        s.totalLift = totalVerticalLift;
+        s.renderX = interpX;
+        s.renderZ = interpZ;
+        s.renderHeading = interpHeading;
+        s.renderLift = totalVerticalLift;
+        s.targetRootYaw = interpRootYaw;
+        s.lastKnockdownBlend = knockdownBlend;
+        s.lastSkipClamp = skipClampNow;
+        s.lastGroundClampWeight = groundClampWeight;
+        s.lastDynVelX = f.velX;
+        s.lastDynVelY = f.velY;
+        s.lastDynVelZ = f.velZ;
+        s.lastDynSpeedMs = Math.hypot(f.velX, f.velZ);
+        s.lastDynAirborne = f.isAirborne || isSpecialFlight;
+        s.rig.root.position.set(interpX, 0, interpZ);
+        s.rig.root.rotation.y = interpRootYaw;
+        applyJointAngles(
+          s.rig,
+          f.currentAngles,
+          totalVerticalLift,
+          false,
+          knockdownBlend,
+          skipClampNow,
+          groundClampWeight
+        );
+      }
+    }
     function tick() {
       if (disposed) return;
       const rawDt = Math.max(1e-3, Math.min(clock.getDelta(), 0.05));
@@ -4857,6 +6301,21 @@ const Viewport3D = ({
         s.visible = vis;
         s.rig.root.visible = vis;
         s.shadow.visible = vis;
+      }
+      const isWifiHost = isWifi && networkSession.getRole() === "host";
+      const isWifiJoiner = isWifi && networkSession.getRole() === "joiner";
+      if (isWifiHost && !p.menuPreview) {
+        if (prevHostPausedSent !== p.paused) {
+          prevHostPausedSent = p.paused;
+          pausedSnapshotBroadcastTimer = 0;
+          networkSession.sendHostSnapshot(buildGameSnapshot());
+        } else if (p.paused) {
+          pausedSnapshotBroadcastTimer += rawDt;
+          if (pausedSnapshotBroadcastTimer >= 0.1) {
+            pausedSnapshotBroadcastTimer = 0;
+            networkSession.sendHostSnapshot(buildGameSnapshot());
+          }
+        }
       }
       soundEngine.setPaused(p.paused);
       if (p.paused) {
@@ -5176,147 +6635,310 @@ const Viewport3D = ({
       }
       const activeDifficulty = isEndless ? endlessWaveDifficulty : isTeamMatch ? cfg?.difficulty ?? p.difficulty ?? 1 : isArcade ? p.difficulty ?? 1 : 1;
       let activeTrapOut = lastTrapOut;
-      let substepsToRun = 1;
-      let fixedStepDt = simDt;
-      if (isWifi) {
-        const inSlowMo = hitStopTimer > 0 || koMoment.active || endlessKoSlowTimer > 0 || closeCallMoment.active;
-        let clockScale = 1;
-        let maxSub = 2;
-        if (networkSession.getRole() === "joiner") {
-          if (clockDriftTicks > 6) {
-            clockScale = Math.min(1.25, 1 + clockDriftTicks / 120);
-            maxSub = 4;
-          } else if (clockDriftTicks < -6) {
-            clockScale = Math.max(0.3, 1 + clockDriftTicks / 60);
+      if (isWifiJoiner) {
+        const s = slots[localPrimIdx];
+        const hc = humanContinuous[localPrimIdx];
+        if (s && s.active && hc) {
+          let joinerChargingType = s.sim.chargingType;
+          if (s.pendingChargeBegin) {
+            const evt = s.pendingChargeBegin;
+            s.pendingChargeBegin = null;
+            joinerChargingType = evt.type;
           }
+          let atkNow = null;
+          if (s.queuedAttack) {
+            atkNow = {
+              type: s.queuedAttack.type,
+              charge: Math.max(s.queuedAttack.charge ?? 0, s.sim.chargeLevel)
+            };
+            s.queuedAttack = null;
+            joinerChargingType = null;
+          }
+          const meleeNow = s.queuedMelee;
+          if (meleeNow) s.queuedMelee = null;
+          const jumpNow = s.jumpQueued > 0;
+          if (jumpNow) s.jumpQueued = 0;
+          const dodgeNow = s.dodgeQueued;
+          if (dodgeNow !== 0) s.dodgeQueued = 0;
+          const specialNow = s.specialQueued > 0;
+          if (specialNow) s.specialQueued = 0;
+          const trapNow = s.trapQueued > 0;
+          if (trapNow) s.trapQueued = 0;
+          const ctrlObj = {
+            analog: { x: hc.moveDir.x * hc.moveMag, y: hc.moveDir.z * hc.moveMag },
+            jump: jumpNow,
+            dodgeDir: dodgeNow,
+            ascend: hc.ascend,
+            descend: hc.descend,
+            triggerAttack: atkNow,
+            triggerMelee: meleeNow,
+            triggerSpecial: specialNow,
+            triggerTrap: trapNow,
+            chargeType: joinerChargingType,
+            charging: joinerChargingType !== null,
+            riding: hc.rideMode,
+            specialFlight: hc.rideMode === "special",
+            targetSlot: s.focusedTargetSlot
+          };
+          networkSession.sendInputFrame(localPrimIdx, ctrlObj);
         }
-        if (clockScale === 1 && !inSlowMo && simDt >= 0.0136 && simDt <= 0.0196 && Math.abs(simAccumulator + simDt - FIXED_SIM_DT) <= 3e-3) {
-          simAccumulator = FIXED_SIM_DT;
-        } else {
-          simAccumulator = Math.min(simAccumulator + simDt * clockScale, FIXED_SIM_DT * maxSub);
-        }
-        substepsToRun = Math.floor(simAccumulator / FIXED_SIM_DT);
-        simAccumulator -= substepsToRun * FIXED_SIM_DT;
-        simTicks += substepsToRun;
-        fixedStepDt = FIXED_SIM_DT;
       } else {
-        simAccumulator = 0;
-      }
-      for (let subIdx = 0; subIdx < substepsToRun; subIdx++) {
-        const stepDt = fixedStepDt;
+        let substepsToRun = 1;
+        let fixedStepDt = simDt;
         if (isWifi) {
+          const inSlowMo = hitStopTimer > 0 || koMoment.active || endlessKoSlowTimer > 0 || closeCallMoment.active;
+          if (!inSlowMo && simDt >= 0.0136 && simDt <= 0.0196 && Math.abs(simAccumulator + simDt - FIXED_SIM_DT) <= 3e-3) {
+            simAccumulator = FIXED_SIM_DT;
+          } else {
+            simAccumulator = Math.min(simAccumulator + simDt, FIXED_SIM_DT * 2);
+          }
+          substepsToRun = Math.floor(simAccumulator / FIXED_SIM_DT);
+          simAccumulator -= substepsToRun * FIXED_SIM_DT;
+          fixedStepDt = FIXED_SIM_DT;
+        } else {
+          simAccumulator = 0;
+        }
+        for (let subIdx = 0; subIdx < substepsToRun; subIdx++) {
+          const stepDt = fixedStepDt;
+          if (isWifi) {
+            for (let i = 0; i < MAX_FIGHTERS; i++) {
+              const s = slots[i];
+              if (!s.active) continue;
+              s.renderPrevX = s.sim.pos.x;
+              s.renderPrevZ = s.sim.pos.z;
+              s.renderPrevHeading = s.sim.heading;
+              s.renderPrevLift = s.totalLift;
+              s.renderPrevRootYaw = s.targetRootYaw;
+              for (let ak = 0; ak < ANGLE_KEYS.length; ak++) {
+                const key = ANGLE_KEYS[ak];
+                s.renderPrevAngles[key] = s.sim.currentAngles[key];
+              }
+              s.hasRenderSnapshot = true;
+            }
+          }
+          if (roundTimeRemaining > 0 && isTeamMatch && !roundWinner && !koMoment.active && !matchWinner) {
+            roundTimeRemaining = Math.max(0, roundTimeRemaining - stepDt);
+          }
+          _solidWallsScratch.length = 0;
+          for (let i = 0; i < MAX_FIGHTERS; i++) {
+            if (slots[i].visible) slots[i].earth.collectWalls(_solidWallsScratch);
+          }
+          const stepControllers = [null, null, null, null];
           for (let i = 0; i < MAX_FIGHTERS; i++) {
             const s = slots[i];
             if (!s.active) continue;
-            s.renderPrevX = s.sim.pos.x;
-            s.renderPrevZ = s.sim.pos.z;
-            s.renderPrevHeading = s.sim.heading;
-            s.renderPrevLift = s.totalLift;
-            s.renderPrevRootYaw = s.targetRootYaw;
-            for (let ak = 0; ak < ANGLE_KEYS.length; ak++) {
-              const key = ANGLE_KEYS[ak];
-              s.renderPrevAngles[key] = s.sim.currentAngles[key];
-            }
-            s.hasRenderSnapshot = true;
-          }
-        }
-        if (roundTimeRemaining > 0 && isTeamMatch && !roundWinner && !koMoment.active && !matchWinner) {
-          roundTimeRemaining = Math.max(0, roundTimeRemaining - stepDt);
-        }
-        _solidWallsScratch.length = 0;
-        for (let i = 0; i < MAX_FIGHTERS; i++) {
-          if (slots[i].visible) slots[i].earth.collectWalls(_solidWallsScratch);
-        }
-        const stepControllers = [null, null, null, null];
-        for (let i = 0; i < MAX_FIGHTERS; i++) {
-          const s = slots[i];
-          if (!s.active) continue;
-          if (s.control === "ai") {
-            if (!isCombat || s.sim.combat.ko) {
+            if (s.control === "ai") {
+              if (!isCombat || s.sim.combat.ko) {
+                stepControllers[i] = {
+                  ctrl: _zeroCtrlTemplate,
+                  moveDir: _stepZeroDir,
+                  moveMag: 0,
+                  rideMode: "none",
+                  activeCam: camera
+                };
+                continue;
+              }
+              _incomingThreatOffenses.length = 0;
+              for (let j = 0; j < MAX_FIGHTERS; j++) {
+                const opp = slots[j];
+                if (!opp.active || areSlotsAllied(s, opp)) continue;
+                getSlotBendingSystem(j, opp.element).collectOffenses(_incomingThreatOffenses);
+              }
+              let closestThreat = 99;
+              for (let ti = 0; ti < _incomingThreatOffenses.length; ti++) {
+                const o = _incomingThreatOffenses[ti];
+                const d2 = Math.hypot(o.pos.x - s.sim.pos.x, o.pos.z - s.sim.pos.z);
+                if (d2 < closestThreat) closestThreat = d2;
+              }
+              const tgt = slots[s.focusedTargetSlot] ?? slots[localPrimIdx] ?? slots[0];
+              const sAlt = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
+              const tAlt = Math.max(tgt.sim.jumpY, tgt.sim.flightAlt, tgt.sim.currentRideLift);
+              const sMeleeProg = s.sim.meleeKind ? s.sim.meleeElapsed / Math.max(0.05, s.sim.meleeDuration) : 0;
+              const sEnemyActionTimer = s.sim.activeAttack ? 1 : s.sim.meleeKind ? sMeleeProg < 0.45 ? 1 : 0.25 : 0;
+              const out = s.ai.update(
+                stepDt,
+                s.sim.pos,
+                tgt.sim.pos,
+                s.element,
+                s.sim.combat,
+                tgt.sim.combat,
+                tgt.sim.activeAttack || tgt.sim.meleeKind ? 1 : 0,
+                sEnemyActionTimer,
+                closestThreat,
+                sAlt,
+                tAlt,
+                activeDifficulty * (i > 1 ? 0.96 : 1)
+              );
+              const aiCtrl = aiOutputToControllerInput(out, s.focusedTargetSlot);
+              const md = _slotCtrlMoveDirs[i].set(aiCtrl.analog.x, 0, aiCtrl.analog.y);
+              const mm = Math.min(1, md.length());
+              if (mm > 1e-4) md.normalize();
+              if (aiCtrl.triggerTrap && !s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isActive() && trapSys.getSlotCooldown(i) <= 0.05) {
+                s.sim.heading = Math.atan2(tgt.sim.pos.x - s.sim.pos.x, tgt.sim.pos.z - s.sim.pos.z);
+                const eTrapRes = trapSys.trigger(
+                  "enemy",
+                  buildTrapParticipant(s),
+                  buildTrapParticipant(tgt),
+                  slots[0].water,
+                  combatVfx,
+                  true,
+                  i,
+                  tgt.index,
+                  tgt.control === "ai"
+                );
+                if (eTrapRes.triggered) {
+                  s.sim.combat.energy = Math.max(0, s.sim.combat.energy - eTrapRes.energySpent);
+                  s.sim.activeAttack = null;
+                  s.sim.meleeKind = null;
+                  s.sim.chargingType = null;
+                  if (isWifiHost) {
+                    prevHostTrapTapCount = 0;
+                    prevHostTrapStage = trapSys.getStage();
+                    networkSession.sendHostCombatEvent("trap_start", {
+                      casterSlot: i,
+                      victimSlot: tgt.index,
+                      element: s.element
+                    });
+                  }
+                }
+              }
               stepControllers[i] = {
-                ctrl: _zeroCtrlTemplate,
-                moveDir: _stepZeroDir,
-                moveMag: 0,
-                rideMode: "none",
+                ctrl: aiCtrl,
+                moveDir: md,
+                moveMag: mm,
+                rideMode: aiCtrl.riding,
                 activeCam: camera
               };
-              continue;
-            }
-            _incomingThreatOffenses.length = 0;
-            for (let j = 0; j < MAX_FIGHTERS; j++) {
-              const opp = slots[j];
-              if (!opp.active || areSlotsAllied(s, opp)) continue;
-              getSlotBendingSystem(j, opp.element).collectOffenses(_incomingThreatOffenses);
-            }
-            let closestThreat = 99;
-            for (let ti = 0; ti < _incomingThreatOffenses.length; ti++) {
-              const o = _incomingThreatOffenses[ti];
-              const d2 = Math.hypot(o.pos.x - s.sim.pos.x, o.pos.z - s.sim.pos.z);
-              if (d2 < closestThreat) closestThreat = d2;
-            }
-            const tgt = slots[s.focusedTargetSlot] ?? slots[localPrimIdx] ?? slots[0];
-            const sAlt = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
-            const tAlt = Math.max(tgt.sim.jumpY, tgt.sim.flightAlt, tgt.sim.currentRideLift);
-            const sMeleeProg = s.sim.meleeKind ? s.sim.meleeElapsed / Math.max(0.05, s.sim.meleeDuration) : 0;
-            const sEnemyActionTimer = s.sim.activeAttack ? 1 : s.sim.meleeKind ? sMeleeProg < 0.45 ? 1 : 0.25 : 0;
-            const out = s.ai.update(
-              stepDt,
-              s.sim.pos,
-              tgt.sim.pos,
-              s.element,
-              s.sim.combat,
-              tgt.sim.combat,
-              tgt.sim.activeAttack || tgt.sim.meleeKind ? 1 : 0,
-              sEnemyActionTimer,
-              closestThreat,
-              sAlt,
-              tAlt,
-              activeDifficulty * (i > 1 ? 0.96 : 1)
-            );
-            const aiCtrl = aiOutputToControllerInput(out, s.focusedTargetSlot);
-            const md = _slotCtrlMoveDirs[i].set(aiCtrl.analog.x, 0, aiCtrl.analog.y);
-            const mm = Math.min(1, md.length());
-            if (mm > 1e-4) md.normalize();
-            if (aiCtrl.triggerTrap && !s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isActive() && trapSys.getSlotCooldown(i) <= 0.05) {
-              s.sim.heading = Math.atan2(tgt.sim.pos.x - s.sim.pos.x, tgt.sim.pos.z - s.sim.pos.z);
-              const eTrapRes = trapSys.trigger(
-                "enemy",
-                buildTrapParticipant(s),
-                buildTrapParticipant(tgt),
-                slots[0].water,
-                combatVfx,
-                true,
-                i,
-                tgt.index,
-                tgt.control === "ai"
-              );
-              if (eTrapRes.triggered) {
-                s.sim.combat.energy = Math.max(0, s.sim.combat.energy - eTrapRes.energySpent);
-                s.sim.activeAttack = null;
-                s.sim.meleeKind = null;
+            } else if (s.control === "remote") {
+              const remCtrl = networkSession.consumeRemoteInput(i);
+              const trappedNow = trapSys.isSlotVictimTrapped(i);
+              const sAltNow = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
+              if (remCtrl) {
+                if (typeof remCtrl.targetSlot === "number" && remCtrl.targetSlot >= 0 && remCtrl.targetSlot < MAX_FIGHTERS && remCtrl.targetSlot !== i && slots[remCtrl.targetSlot]?.active) {
+                  s.focusedTargetSlot = remCtrl.targetSlot;
+                }
+                s.remoteRideMode = remCtrl.specialFlight ? "special" : remCtrl.riding === "normal" ? "normal" : remCtrl.riding === "special" ? "special" : "none";
+                if (trappedNow && (remCtrl.triggerMelee || remCtrl.charging)) {
+                  trapSys.tapSlotBreakFree(i, combatVfx, s.sim.pos, sAltNow);
+                }
+                if (remCtrl.triggerTrap && !s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isSlotLocked(i)) {
+                  const tgt = slots[s.focusedTargetSlot] ?? slots[i === 0 ? 1 : 0];
+                  if (isCombat) {
+                    s.sim.heading = Math.atan2(tgt.sim.pos.x - s.sim.pos.x, tgt.sim.pos.z - s.sim.pos.z);
+                  }
+                  const tRes = trapSys.trigger(
+                    s.team === "A" ? "player" : "enemy",
+                    buildTrapParticipant(s),
+                    buildTrapParticipant(tgt),
+                    slots[0].water,
+                    combatVfx,
+                    isCombat,
+                    i,
+                    tgt.index,
+                    tgt.control === "ai"
+                  );
+                  if (tRes.triggered) {
+                    s.sim.combat.energy = Math.max(0, s.sim.combat.energy - tRes.energySpent);
+                    s.sim.activeAttack = null;
+                    s.sim.meleeKind = null;
+                    s.sim.chargingType = null;
+                    if (isWifiHost) {
+                      prevHostTrapTapCount = 0;
+                      prevHostTrapStage = trapSys.getStage();
+                      networkSession.sendHostCombatEvent("trap_start", {
+                        casterSlot: i,
+                        victimSlot: tgt.index,
+                        element: s.element
+                      });
+                    }
+                  }
+                }
+                const md = _slotCtrlMoveDirs[i].set(remCtrl.analog.x, 0, remCtrl.analog.y);
+                const mm = Math.min(1, md.length());
+                if (mm > 1e-4) md.normalize();
+                stepControllers[i] = {
+                  ctrl: remCtrl,
+                  moveDir: md,
+                  moveMag: mm,
+                  rideMode: s.remoteRideMode,
+                  activeCam: camera
+                };
+              } else {
+                stepControllers[i] = {
+                  ctrl: {
+                    analog: { x: 0, y: 0 },
+                    jump: false,
+                    dodgeDir: 0,
+                    ascend: false,
+                    descend: false,
+                    triggerAttack: null,
+                    triggerMelee: null,
+                    triggerSpecial: false,
+                    triggerTrap: false,
+                    chargeType: s.sim.chargingType,
+                    charging: s.sim.chargingType !== null,
+                    riding: s.remoteRideMode,
+                    specialFlight: s.remoteRideMode === "special",
+                    targetSlot: s.focusedTargetSlot
+                  },
+                  moveDir: _stepZeroDir,
+                  moveMag: 0,
+                  rideMode: s.remoteRideMode,
+                  activeCam: camera
+                };
+              }
+            } else {
+              const hc = humanContinuous[i];
+              const trappedNow = trapSys.isSlotVictimTrapped(i);
+              const sAltNow = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
+              if (s.pendingChargeBegin) {
+                const evt = s.pendingChargeBegin;
+                s.pendingChargeBegin = null;
+                if (evt.type === null) {
+                  s.sim.chargingType = null;
+                  s.sim.chargeElapsed = 0;
+                  s.sim.chargeLevel = 0;
+                } else if (trappedNow) {
+                  trapSys.tapSlotBreakFree(i, combatVfx, s.sim.pos, sAltNow);
+                } else if (!s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isSlotLocked(i)) {
+                  s.sim.chargingType = evt.type;
+                  s.sim.chargeElapsed = 0;
+                  s.sim.chargeLevel = 0;
+                }
+              }
+              let atkNow = null;
+              if (s.queuedAttack) {
+                if (trappedNow) {
+                  s.queuedAttack = null;
+                  s.sim.pendingDodgeAttack = null;
+                } else {
+                  atkNow = {
+                    type: s.queuedAttack.type,
+                    charge: Math.max(s.queuedAttack.charge ?? 0, s.sim.chargeLevel)
+                  };
+                  s.queuedAttack = null;
+                }
                 s.sim.chargingType = null;
+                s.sim.chargeElapsed = 0;
+                s.sim.chargeLevel = 0;
               }
-            }
-            stepControllers[i] = {
-              ctrl: aiCtrl,
-              moveDir: md,
-              moveMag: mm,
-              rideMode: aiCtrl.riding,
-              activeCam: camera
-            };
-          } else if (s.control === "remote") {
-            const remCtrl = networkSession.consumeRemoteInput(i);
-            const trappedNow = trapSys.isSlotVictimTrapped(i);
-            const sAltNow = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
-            if (remCtrl) {
-              if (typeof remCtrl.targetSlot === "number" && remCtrl.targetSlot >= 0 && remCtrl.targetSlot < MAX_FIGHTERS && remCtrl.targetSlot !== i && slots[remCtrl.targetSlot]?.active) {
-                s.focusedTargetSlot = remCtrl.targetSlot;
+              let meleeNow = s.queuedMelee;
+              if (meleeNow) {
+                s.queuedMelee = null;
+                if (trappedNow) {
+                  trapSys.tapSlotBreakFree(i, combatVfx, s.sim.pos, sAltNow);
+                  meleeNow = null;
+                }
               }
-              s.remoteRideMode = remCtrl.specialFlight ? "special" : remCtrl.riding === "normal" ? "normal" : remCtrl.riding === "special" ? "special" : "none";
-              if (trappedNow && (remCtrl.triggerMelee || remCtrl.charging)) {
-                trapSys.tapSlotBreakFree(i, combatVfx, s.sim.pos, sAltNow);
-              }
-              if (remCtrl.triggerTrap && !s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isSlotLocked(i)) {
+              const jumpNow = s.jumpQueued > 0;
+              if (jumpNow) s.jumpQueued = 0;
+              const dodgeNow = s.dodgeQueued;
+              if (dodgeNow !== 0) s.dodgeQueued = 0;
+              const specialNow = s.specialQueued > 0;
+              if (specialNow) s.specialQueued = 0;
+              const trapNow = s.trapQueued > 0;
+              if (trapNow) s.trapQueued = 0;
+              if (trapNow && !s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isSlotLocked(i)) {
                 const tgt = slots[s.focusedTargetSlot] ?? slots[i === 0 ? 1 : 0];
                 if (isCombat) {
                   s.sim.heading = Math.atan2(tgt.sim.pos.x - s.sim.pos.x, tgt.sim.pos.z - s.sim.pos.z);
@@ -5337,288 +6959,532 @@ const Viewport3D = ({
                   s.sim.activeAttack = null;
                   s.sim.meleeKind = null;
                   s.sim.chargingType = null;
+                  if (isWifiHost) {
+                    prevHostTrapTapCount = 0;
+                    prevHostTrapStage = trapSys.getStage();
+                    networkSession.sendHostCombatEvent("trap_start", {
+                      casterSlot: i,
+                      victimSlot: tgt.index,
+                      element: s.element
+                    });
+                  }
+                } else if (tRes.reason) {
+                  clashBannerText = tRes.reason;
+                  clashBannerTimer = 0.85;
                 }
               }
-              const md = _slotCtrlMoveDirs[i].set(remCtrl.analog.x, 0, remCtrl.analog.y);
-              const mm = Math.min(1, md.length());
-              if (mm > 1e-4) md.normalize();
-              stepControllers[i] = {
-                ctrl: remCtrl,
-                moveDir: md,
-                moveMag: mm,
-                rideMode: s.remoteRideMode,
-                activeCam: camera
+              const ctrlObj = {
+                analog: { x: hc.moveDir.x * hc.moveMag, y: hc.moveDir.z * hc.moveMag },
+                jump: jumpNow,
+                dodgeDir: dodgeNow,
+                ascend: hc.ascend,
+                descend: hc.descend,
+                triggerAttack: atkNow,
+                triggerMelee: meleeNow,
+                triggerSpecial: specialNow,
+                triggerTrap: trapNow,
+                chargeType: s.sim.chargingType,
+                charging: s.sim.chargingType !== null,
+                riding: hc.rideMode,
+                specialFlight: hc.rideMode === "special",
+                targetSlot: s.focusedTargetSlot
               };
-            } else {
+              if (isWifi && i === localPrimIdx) {
+                networkSession.sendInputFrame(localPrimIdx, ctrlObj);
+              }
               stepControllers[i] = {
-                ctrl: {
-                  analog: { x: 0, y: 0 },
-                  jump: false,
-                  dodgeDir: 0,
-                  ascend: false,
-                  descend: false,
-                  triggerAttack: null,
-                  triggerMelee: null,
-                  triggerSpecial: false,
-                  triggerTrap: false,
-                  chargeType: s.sim.chargingType,
-                  charging: s.sim.chargingType !== null,
-                  riding: s.remoteRideMode,
-                  specialFlight: s.remoteRideMode === "special",
-                  targetSlot: s.focusedTargetSlot
-                },
-                moveDir: _stepZeroDir,
-                moveMag: 0,
-                rideMode: s.remoteRideMode,
-                activeCam: camera
+                ctrl: ctrlObj,
+                moveDir: hc.moveDir,
+                moveMag: hc.moveMag,
+                rideMode: hc.rideMode,
+                activeCam: hc.activeCam
               };
             }
-          } else {
-            const hc = humanContinuous[i];
-            const trappedNow = trapSys.isSlotVictimTrapped(i);
-            const sAltNow = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
-            if (s.pendingChargeBegin) {
-              const evt = s.pendingChargeBegin;
-              s.pendingChargeBegin = null;
-              if (evt.type === null) {
-                s.sim.chargingType = null;
-                s.sim.chargeElapsed = 0;
-                s.sim.chargeLevel = 0;
-              } else if (trappedNow) {
-                trapSys.tapSlotBreakFree(i, combatVfx, s.sim.pos, sAltNow);
-              } else if (!s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isSlotLocked(i)) {
-                s.sim.chargingType = evt.type;
-                s.sim.chargeElapsed = 0;
-                s.sim.chargeLevel = 0;
-              }
-            }
-            let atkNow = null;
-            if (s.queuedAttack) {
-              if (trappedNow) {
-                s.queuedAttack = null;
-                s.sim.pendingDodgeAttack = null;
-              } else {
-                atkNow = {
-                  type: s.queuedAttack.type,
-                  charge: Math.max(s.queuedAttack.charge ?? 0, s.sim.chargeLevel)
-                };
-                s.queuedAttack = null;
-              }
-              s.sim.chargingType = null;
-              s.sim.chargeElapsed = 0;
-              s.sim.chargeLevel = 0;
-            }
-            let meleeNow = s.queuedMelee;
-            if (meleeNow) {
-              s.queuedMelee = null;
-              if (trappedNow) {
-                trapSys.tapSlotBreakFree(i, combatVfx, s.sim.pos, sAltNow);
-                meleeNow = null;
-              }
-            }
-            const jumpNow = s.jumpQueued > 0;
-            if (jumpNow) s.jumpQueued = 0;
-            const dodgeNow = s.dodgeQueued;
-            if (dodgeNow !== 0) s.dodgeQueued = 0;
-            const specialNow = s.specialQueued > 0;
-            if (specialNow) s.specialQueued = 0;
-            const trapNow = s.trapQueued > 0;
-            if (trapNow) s.trapQueued = 0;
-            if (trapNow && !s.sim.combat.ko && s.sim.combat.reaction === "none" && !trapSys.isSlotLocked(i)) {
-              const tgt = slots[s.focusedTargetSlot] ?? slots[i === 0 ? 1 : 0];
-              if (isCombat) {
-                s.sim.heading = Math.atan2(tgt.sim.pos.x - s.sim.pos.x, tgt.sim.pos.z - s.sim.pos.z);
-              }
-              const tRes = trapSys.trigger(
-                s.team === "A" ? "player" : "enemy",
-                buildTrapParticipant(s),
-                buildTrapParticipant(tgt),
-                slots[0].water,
-                combatVfx,
-                isCombat,
-                i,
-                tgt.index,
-                tgt.control === "ai"
-              );
-              if (tRes.triggered) {
-                s.sim.combat.energy = Math.max(0, s.sim.combat.energy - tRes.energySpent);
-                s.sim.activeAttack = null;
-                s.sim.meleeKind = null;
-                s.sim.chargingType = null;
-              } else if (tRes.reason) {
-                clashBannerText = tRes.reason;
-                clashBannerTimer = 0.85;
-              }
-            }
-            const ctrlObj = {
-              analog: { x: hc.moveDir.x * hc.moveMag, y: hc.moveDir.z * hc.moveMag },
-              jump: jumpNow,
-              dodgeDir: dodgeNow,
-              ascend: hc.ascend,
-              descend: hc.descend,
-              triggerAttack: atkNow,
-              triggerMelee: meleeNow,
-              triggerSpecial: specialNow,
-              triggerTrap: trapNow,
-              chargeType: s.sim.chargingType,
-              charging: s.sim.chargingType !== null,
-              riding: hc.rideMode,
-              specialFlight: hc.rideMode === "special",
-              targetSlot: s.focusedTargetSlot
-            };
-            if (isWifi && i === localPrimIdx) {
-              networkSession.sendInputFrame(ctrlObj);
-            }
-            stepControllers[i] = {
-              ctrl: ctrlObj,
-              moveDir: hc.moveDir,
-              moveMag: hc.moveMag,
-              rideMode: hc.rideMode,
-              activeCam: hc.activeCam
-            };
           }
-        }
-        const cIdx = trapSys.casterSlot >= 0 ? trapSys.casterSlot : 0;
-        const vIdx = trapSys.victimSlot >= 0 ? trapSys.victimSlot : 1;
-        const playerSlotForTrap = trapSys.casterSide === "enemy" ? vIdx : cIdx;
-        const enemySlotForTrap = trapSys.casterSide === "enemy" ? cIdx : vIdx;
-        _trapCasterWallsScratch.length = 0;
-        _trapVictimWallsScratch.length = 0;
-        const pTrapSlot = slots[playerSlotForTrap] ?? slots[0];
-        const eTrapSlot = slots[enemySlotForTrap] ?? slots[1];
-        pTrapSlot.earth.collectWalls(_trapCasterWallsScratch);
-        pTrapSlot.fire.collectWalls(_trapCasterWallsScratch);
-        pTrapSlot.water.collectWalls(_trapCasterWallsScratch);
-        pTrapSlot.air.collectWalls(_trapCasterWallsScratch);
-        if (isCombat) {
-          eTrapSlot.earth.collectWalls(_trapVictimWallsScratch);
-          eTrapSlot.fire.collectWalls(_trapVictimWallsScratch);
-          eTrapSlot.water.collectWalls(_trapVictimWallsScratch);
-          eTrapSlot.air.collectWalls(_trapVictimWallsScratch);
-        }
-        activeTrapOut = trapSys.update(
-          stepDt,
-          buildTrapParticipant(pTrapSlot),
-          buildTrapParticipant(eTrapSlot),
-          slots[0].water,
-          _trapCasterWallsScratch,
-          _trapVictimWallsScratch,
-          combatVfx,
-          isCombat
-        );
-        lastTrapOut = activeTrapOut;
-        const trapCasterSlot = activeTrapOut.casterSlot >= 0 ? activeTrapOut.casterSlot : 0;
-        const trapCasterEl = slots[trapCasterSlot]?.element ?? activeTrapOut.trapElement ?? "earth";
-        trapSys.getTrapWorldSpatial(
-          _spatialMovTmp,
-          pTrapSlot.sim.pos,
-          Math.max(pTrapSlot.sim.jumpY, pTrapSlot.sim.flightAlt, pTrapSlot.sim.currentRideLift),
-          eTrapSlot.sim.pos,
-          Math.max(eTrapSlot.sim.jumpY, eTrapSlot.sim.flightAlt, eTrapSlot.sim.currentRideLift)
-        );
-        if (activeTrapOut.trapElement === "earth") {
-          if (activeTrapOut.justTriggeredImpact) {
-            soundEngine.playEarthGroundRise(`trap-${trapCasterSlot}`, 1.08, 1, _spatialMovTmp);
-            emitKinesisSfx("earth_trap", trapCasterSlot, trapCasterEl, 1.08);
+          const cIdx = trapSys.casterSlot >= 0 ? trapSys.casterSlot : 0;
+          const vIdx = trapSys.victimSlot >= 0 ? trapSys.victimSlot : 1;
+          const playerSlotForTrap = trapSys.casterSide === "enemy" ? vIdx : cIdx;
+          const enemySlotForTrap = trapSys.casterSide === "enemy" ? cIdx : vIdx;
+          _trapCasterWallsScratch.length = 0;
+          _trapVictimWallsScratch.length = 0;
+          const pTrapSlot = slots[playerSlotForTrap] ?? slots[0];
+          const eTrapSlot = slots[enemySlotForTrap] ?? slots[1];
+          pTrapSlot.earth.collectWalls(_trapCasterWallsScratch);
+          pTrapSlot.fire.collectWalls(_trapCasterWallsScratch);
+          pTrapSlot.water.collectWalls(_trapCasterWallsScratch);
+          pTrapSlot.air.collectWalls(_trapCasterWallsScratch);
+          if (isCombat) {
+            eTrapSlot.earth.collectWalls(_trapVictimWallsScratch);
+            eTrapSlot.fire.collectWalls(_trapVictimWallsScratch);
+            eTrapSlot.water.collectWalls(_trapVictimWallsScratch);
+            eTrapSlot.air.collectWalls(_trapVictimWallsScratch);
           }
-          if (activeTrapOut.justBrokenFree || activeTrapOut.justExpired) {
-            soundEngine.triggerEarthBoulderSmash(1.12, 1, _spatialMovTmp);
-            emitKinesisSfx("earth_trap_break", trapCasterSlot, trapCasterEl, 1.12);
-          }
-        } else if (activeTrapOut.trapElement === "fire") {
-          if (activeTrapOut.stage === "charging_bolt" && prevFireTrapStage !== "charging_bolt") {
-            soundEngine.playFireTrapCharge("fire-trap-global", 1, _spatialMovTmp);
-            emitKinesisSfx("fire_trap_charge", trapCasterSlot, trapCasterEl, 0.9);
-          }
-          if (activeTrapOut.stage === "projectile" && prevFireTrapStage !== "projectile") {
-            soundEngine.triggerFireTrapBolt("fire-trap-global", 1, _spatialMovTmp);
-            emitKinesisSfx("fire_trap", trapCasterSlot, trapCasterEl, 1);
-          }
-          if (activeTrapOut.justTriggeredImpact) {
-            soundEngine.playFireTrapShock("fire-trap-global", 1, _spatialMovTmp);
-            emitKinesisSfx("fire_trap_shock", trapCasterSlot, trapCasterEl, 1);
-          }
-          if (activeTrapOut.stage !== "idle") {
-            soundEngine.updateFireTrapSpatial("fire-trap-global", _spatialMovTmp);
-          }
-          if (activeTrapOut.justBrokenFree || activeTrapOut.justExpired) {
-            soundEngine.cutFireTrapVoice("fire-trap-global", true, _spatialMovTmp);
-          }
-        } else if (prevTrapElement === "fire" && activeTrapOut.stage === "idle") {
-          soundEngine.cutFireTrapVoice(
-            "fire-trap-global",
-            prevFireTrapStage === "projectile" || prevFireTrapStage === "trapped" || prevFireTrapStage === "post_hit_open",
-            _spatialMovTmp
+          activeTrapOut = trapSys.update(
+            stepDt,
+            buildTrapParticipant(pTrapSlot),
+            buildTrapParticipant(eTrapSlot),
+            slots[0].water,
+            _trapCasterWallsScratch,
+            _trapVictimWallsScratch,
+            combatVfx,
+            isCombat
           );
-        }
-        prevFireTrapStage = activeTrapOut.stage;
-        prevTrapElement = activeTrapOut.trapElement;
-        if (activeTrapOut.victimSlot >= 0 && activeTrapOut.victimSlot < MAX_FIGHTERS) {
-          const vFighter = slots[activeTrapOut.victimSlot].sim;
-          if (activeTrapOut.victimHpDrain > 0 && !vFighter.combat.ko) {
-            vFighter.combat.hp = Math.max(0, vFighter.combat.hp - activeTrapOut.victimHpDrain);
-            vFighter.combat.ko = vFighter.combat.hp <= 0;
+          lastTrapOut = activeTrapOut;
+          const vTrapSlot = slots[activeTrapOut.victimSlot] ?? eTrapSlot;
+          const vTrapAlt = Math.max(
+            vTrapSlot.sim.jumpY,
+            vTrapSlot.sim.flightAlt,
+            vTrapSlot.sim.currentRideLift
+          );
+          if (isWifiHost) {
+            if (activeTrapOut.stage === "trapped" && activeTrapOut.victimBreakTapCount > prevHostTrapTapCount) {
+              prevHostTrapTapCount = activeTrapOut.victimBreakTapCount;
+              networkSession.sendHostCombatEvent("trap_tap", {
+                casterSlot: activeTrapOut.casterSlot >= 0 ? activeTrapOut.casterSlot : 0,
+                victimSlot: activeTrapOut.victimSlot,
+                element: activeTrapOut.trapElement ?? (slots[activeTrapOut.casterSlot]?.element ?? "earth"),
+                pos: { x: vTrapSlot.sim.pos.x, y: vTrapAlt, z: vTrapSlot.sim.pos.z }
+              });
+            }
+            if (activeTrapOut.trapElement === "fire" && activeTrapOut.stage === "projectile" && prevFireTrapStage !== "projectile") {
+              networkSession.sendHostCombatEvent("trap_bolt", {
+                casterSlot: activeTrapOut.casterSlot >= 0 ? activeTrapOut.casterSlot : 0,
+                victimSlot: activeTrapOut.victimSlot,
+                element: "fire"
+              });
+            }
+            if (activeTrapOut.justTriggeredImpact) {
+              networkSession.sendHostCombatEvent("trap_impact", {
+                casterSlot: activeTrapOut.casterSlot >= 0 ? activeTrapOut.casterSlot : 0,
+                victimSlot: activeTrapOut.victimSlot,
+                element: activeTrapOut.trapElement ?? (slots[activeTrapOut.casterSlot]?.element ?? "earth"),
+                bannerText: activeTrapOut.bannerText,
+                pos: { x: vTrapSlot.sim.pos.x, y: vTrapAlt, z: vTrapSlot.sim.pos.z }
+              });
+            }
+            if (activeTrapOut.justBrokenFree || activeTrapOut.justExpired) {
+              networkSession.sendHostCombatEvent("trap_break", {
+                casterSlot: activeTrapOut.casterSlot >= 0 ? activeTrapOut.casterSlot : 0,
+                victimSlot: activeTrapOut.victimSlot,
+                element: activeTrapOut.trapElement ?? (slots[activeTrapOut.casterSlot]?.element ?? "earth"),
+                brokenFree: activeTrapOut.justBrokenFree,
+                wasTrapped: true,
+                bannerText: activeTrapOut.bannerText,
+                pos: { x: vTrapSlot.sim.pos.x, y: vTrapAlt, z: vTrapSlot.sim.pos.z }
+              });
+            } else if (prevHostTrapStage === "projectile" && activeTrapOut.stage === "idle") {
+              networkSession.sendHostCombatEvent("trap_break", {
+                casterSlot: activeTrapOut.casterSlot >= 0 ? activeTrapOut.casterSlot : 0,
+                victimSlot: activeTrapOut.victimSlot,
+                element: activeTrapOut.trapElement ?? (slots[activeTrapOut.casterSlot]?.element ?? "earth"),
+                brokenFree: false,
+                wasTrapped: false,
+                bannerText: activeTrapOut.bannerText,
+                pos: { x: vTrapSlot.sim.pos.x, y: vTrapAlt, z: vTrapSlot.sim.pos.z }
+              });
+            }
+            prevHostTrapStage = activeTrapOut.stage;
           }
-          if (activeTrapOut.victimEnergyDrain > 0) {
-            vFighter.combat.energy = Math.max(0, vFighter.combat.energy - activeTrapOut.victimEnergyDrain);
-          }
-          if (activeTrapOut.justBrokenFree || activeTrapOut.justExpired) {
-            const vFloorY = getCombinedRaisedFloorAt(vFighter.pos.x, vFighter.pos.z, vFighter.jumpY);
-            const releaseH = activeTrapOut.trapElement === "water" ? 1.12 : activeTrapOut.trapElement === "air" ? 0.24 : 0.12;
-            vFighter.jumpY = Math.max(vFighter.jumpY, vFloorY + releaseH);
-            vFighter.flightAlt = 0;
-            vFighter.flightVy = 0;
-            vFighter.wasSpecialFlight = false;
-            vFighter.wasNormalRide = false;
-            vFighter.currentRideLift = 0;
-            vFighter.airVelX = 0;
-            vFighter.airVelZ = 0;
-            vFighter.jumpLaunchSpeed = 0;
-            vFighter.brakeVelX = 0;
-            vFighter.brakeVelZ = 0;
-            vFighter.landSlideVelX = 0;
-            vFighter.landSlideVelZ = 0;
-            vFighter.smoothedMag = 0;
-            vFighter.sprintHoldTime = 0;
-            vFighter.sprintHoldBlend = 0;
-            vFighter.activeAttack = null;
-            vFighter.meleeKind = null;
-            vFighter.chargingType = null;
-            vFighter.flipActive = false;
-            vFighter.dodgeActive = false;
-            const relDirX = activeTrapOut.victimReleaseKnockDirX;
-            const relDirZ = activeTrapOut.victimReleaseKnockDirZ;
-            const sinH = Math.sin(vFighter.heading);
-            const cosH = Math.cos(vFighter.heading);
-            const incX = -relDirX;
-            const incZ = -relDirZ;
-            vFighter.combat.reactionKipUp = !vFighter.combat.ko && vFighter.combat.hp < vFighter.combat.maxHp * 0.5;
-            vFighter.combat.reaction = "launched";
-            vFighter.combat.reactionStyle = "gut_kick";
-            vFighter.combat.wasLaunched = true;
-            vFighter.combat.wasInFlight = false;
-            vFighter.combat.reactionAge = 0;
-            vFighter.combat.reactionDuration = activeTrapOut.justBrokenFree ? 0.56 : 0.68;
-            vFighter.combat.invulnAge = Math.max(
-              vFighter.combat.invulnAge,
-              activeTrapOut.justBrokenFree ? 0.72 : 0.55
+          const trapCasterSlot = activeTrapOut.casterSlot >= 0 ? activeTrapOut.casterSlot : 0;
+          const trapCasterEl = slots[trapCasterSlot]?.element ?? activeTrapOut.trapElement ?? "earth";
+          trapSys.getTrapWorldSpatial(
+            _spatialMovTmp,
+            pTrapSlot.sim.pos,
+            Math.max(pTrapSlot.sim.jumpY, pTrapSlot.sim.flightAlt, pTrapSlot.sim.currentRideLift),
+            eTrapSlot.sim.pos,
+            Math.max(eTrapSlot.sim.jumpY, eTrapSlot.sim.flightAlt, eTrapSlot.sim.currentRideLift)
+          );
+          if (activeTrapOut.trapElement === "earth") {
+            if (activeTrapOut.justTriggeredImpact) {
+              soundEngine.playEarthGroundRise(`trap-${trapCasterSlot}`, 1.08, 1, _spatialMovTmp);
+              emitKinesisSfx("earth_trap", trapCasterSlot, trapCasterEl, 1.08);
+            }
+            if (activeTrapOut.justBrokenFree || activeTrapOut.justExpired) {
+              soundEngine.triggerEarthBoulderSmash(1.12, 1, _spatialMovTmp);
+              emitKinesisSfx("earth_trap_break", trapCasterSlot, trapCasterEl, 1.12);
+            }
+          } else if (activeTrapOut.trapElement === "fire") {
+            if (activeTrapOut.stage === "charging_bolt" && prevFireTrapStage !== "charging_bolt") {
+              soundEngine.playFireTrapCharge("fire-trap-global", 1, _spatialMovTmp);
+              emitKinesisSfx("fire_trap_charge", trapCasterSlot, trapCasterEl, 0.9);
+            }
+            if (activeTrapOut.stage === "projectile" && prevFireTrapStage !== "projectile") {
+              soundEngine.triggerFireTrapBolt("fire-trap-global", 1, _spatialMovTmp);
+              emitKinesisSfx("fire_trap", trapCasterSlot, trapCasterEl, 1);
+            }
+            if (activeTrapOut.justTriggeredImpact) {
+              soundEngine.playFireTrapShock("fire-trap-global", 1, _spatialMovTmp);
+              emitKinesisSfx("fire_trap_shock", trapCasterSlot, trapCasterEl, 1);
+            }
+            if (activeTrapOut.stage !== "idle") {
+              soundEngine.updateFireTrapSpatial("fire-trap-global", _spatialMovTmp);
+            }
+            if (activeTrapOut.justBrokenFree || activeTrapOut.justExpired) {
+              soundEngine.cutFireTrapVoice("fire-trap-global", true, _spatialMovTmp);
+            }
+          } else if (prevTrapElement === "fire" && activeTrapOut.stage === "idle") {
+            soundEngine.cutFireTrapVoice(
+              "fire-trap-global",
+              prevFireTrapStage === "projectile" || prevFireTrapStage === "trapped" || prevFireTrapStage === "post_hit_open",
+              _spatialMovTmp
             );
-            vFighter.combat.reactionHitLocalX = incX * cosH - incZ * sinH;
-            vFighter.combat.reactionHitLocalZ = incX * sinH + incZ * cosH;
-            vFighter.combat.reactionHitRelY = 1.05;
-            const knockH = activeTrapOut.justBrokenFree ? 6.4 : 7.4;
-            const knockY = activeTrapOut.justBrokenFree ? 3.5 : 4.2;
-            vFighter.combat.vel.set(relDirX * knockH, knockY, relDirZ * knockH);
-            vFighter.jumpVy = knockY;
-            vFighter.isAirborne = true;
+          }
+          prevFireTrapStage = activeTrapOut.stage;
+          prevTrapElement = activeTrapOut.trapElement;
+          if (activeTrapOut.victimSlot >= 0 && activeTrapOut.victimSlot < MAX_FIGHTERS) {
+            const vFighter = slots[activeTrapOut.victimSlot].sim;
+            if (activeTrapOut.victimHpDrain > 0 && !vFighter.combat.ko) {
+              vFighter.combat.hp = Math.max(0, vFighter.combat.hp - activeTrapOut.victimHpDrain);
+              vFighter.combat.ko = vFighter.combat.hp <= 0;
+            }
+            if (activeTrapOut.victimEnergyDrain > 0) {
+              vFighter.combat.energy = Math.max(0, vFighter.combat.energy - activeTrapOut.victimEnergyDrain);
+            }
+            if (activeTrapOut.justBrokenFree || activeTrapOut.justExpired) {
+              const vFloorY = getCombinedRaisedFloorAt(vFighter.pos.x, vFighter.pos.z, vFighter.jumpY);
+              const releaseH = activeTrapOut.trapElement === "water" ? 1.12 : activeTrapOut.trapElement === "air" ? 0.24 : 0.12;
+              vFighter.jumpY = Math.max(vFighter.jumpY, vFloorY + releaseH);
+              vFighter.flightAlt = 0;
+              vFighter.flightVy = 0;
+              vFighter.wasSpecialFlight = false;
+              vFighter.wasNormalRide = false;
+              vFighter.currentRideLift = 0;
+              vFighter.airVelX = 0;
+              vFighter.airVelZ = 0;
+              vFighter.jumpLaunchSpeed = 0;
+              vFighter.brakeVelX = 0;
+              vFighter.brakeVelZ = 0;
+              vFighter.landSlideVelX = 0;
+              vFighter.landSlideVelZ = 0;
+              vFighter.smoothedMag = 0;
+              vFighter.sprintHoldTime = 0;
+              vFighter.sprintHoldBlend = 0;
+              vFighter.activeAttack = null;
+              vFighter.meleeKind = null;
+              vFighter.chargingType = null;
+              vFighter.flipActive = false;
+              vFighter.dodgeActive = false;
+              const relDirX = activeTrapOut.victimReleaseKnockDirX;
+              const relDirZ = activeTrapOut.victimReleaseKnockDirZ;
+              const sinH = Math.sin(vFighter.heading);
+              const cosH = Math.cos(vFighter.heading);
+              const incX = -relDirX;
+              const incZ = -relDirZ;
+              vFighter.combat.reactionKipUp = !vFighter.combat.ko && vFighter.combat.hp < vFighter.combat.maxHp * 0.5;
+              vFighter.combat.reaction = "launched";
+              vFighter.combat.reactionStyle = "gut_kick";
+              vFighter.combat.wasLaunched = true;
+              vFighter.combat.wasInFlight = false;
+              vFighter.combat.reactionAge = 0;
+              vFighter.combat.reactionDuration = activeTrapOut.justBrokenFree ? 0.56 : 0.68;
+              vFighter.combat.invulnAge = Math.max(
+                vFighter.combat.invulnAge,
+                activeTrapOut.justBrokenFree ? 0.72 : 0.55
+              );
+              vFighter.combat.reactionHitLocalX = incX * cosH - incZ * sinH;
+              vFighter.combat.reactionHitLocalZ = incX * sinH + incZ * cosH;
+              vFighter.combat.reactionHitRelY = 1.05;
+              const knockH = activeTrapOut.justBrokenFree ? 6.4 : 7.4;
+              const knockY = activeTrapOut.justBrokenFree ? 3.5 : 4.2;
+              vFighter.combat.vel.set(relDirX * knockH, knockY, relDirZ * knockH);
+              vFighter.jumpVy = knockY;
+              vFighter.isAirborne = true;
+            }
+          }
+          if (activeTrapOut.hitStop > 0) hitStopTimer = Math.max(hitStopTimer, activeTrapOut.hitStop);
+          if (activeTrapOut.cameraShake > 0) cameraShake = Math.max(cameraShake, activeTrapOut.cameraShake);
+          if (activeTrapOut.bannerText) {
+            clashBannerText = activeTrapOut.bannerText;
+            clashBannerTimer = 1.1;
+          }
+          for (let i = 0; i < MAX_FIGHTERS; i++) {
+            const s = slots[i];
+            if (!s.visible) {
+              soundEngine.updateIceRideAudio(`slot-${i}`, false, 0, 0, false, false, 0);
+              soundEngine.updateEarthRideAudio(`earth-ride-${i}`, false, false, 0, 0, 0, 0);
+              soundEngine.updateAirRideAudio(`air-ride-${i}`, false, false, 0, 0, 0);
+              soundEngine.updateFireRideAudio(`fire-ride-${i}`, false, false, 0, 0, 0, 0);
+              continue;
+            }
+            const tgtSlot = slots[s.focusedTargetSlot] ?? slots[i === 0 ? 1 : 0];
+            const tgtAlt = Math.max(tgtSlot.sim.jumpY, tgtSlot.sim.flightAlt, tgtSlot.sim.currentRideLift);
+            const aim = isCombat ? _slotAimTargets[i].set(tgtSlot.sim.pos.x, tgtAlt + 1, tgtSlot.sim.pos.z) : null;
+            const sc = stepControllers[i];
+            s.isChargingThisFrame = sc.ctrl.charging || sc.ctrl.chargeType !== null;
+            s.totalLift = updateFighterStep(
+              i,
+              sc.moveDir,
+              sc.moveMag,
+              sc.ctrl.dodgeDir,
+              sc.rideMode,
+              sc.ctrl.jump,
+              sc.ctrl.ascend,
+              sc.ctrl.descend,
+              sc.ctrl.triggerAttack,
+              sc.ctrl.triggerMelee,
+              sc.ctrl.triggerSpecial,
+              sc.ctrl.chargeType,
+              isCombat,
+              tgtSlot.index,
+              aim,
+              activeTrapOut,
+              sc.activeCam,
+              stepDt
+            );
+          }
+          if (isCombat) {
+            for (let i = 0; i < MAX_FIGHTERS; i++) {
+              const a = slots[i];
+              if (!a.visible) continue;
+              const aAlt = Math.max(a.sim.jumpY, a.sim.flightAlt, a.sim.currentRideLift);
+              for (let j = i + 1; j < MAX_FIGHTERS; j++) {
+                const b = slots[j];
+                if (!b.visible) continue;
+                const bAlt = Math.max(b.sim.jumpY, b.sim.flightAlt, b.sim.currentRideLift);
+                if (!a.sim.combat.ko && !b.sim.combat.ko && a.sim.combat.reaction !== "knockdown" && b.sim.combat.reaction !== "knockdown") {
+                  const sdx = b.sim.pos.x - a.sim.pos.x;
+                  const sdz = b.sim.pos.z - a.sim.pos.z;
+                  const dSq = sdx * sdx + sdz * sdz;
+                  const minSep = areSlotsAllied(a, b) ? 1.02 : 0.76;
+                  if (Math.abs(aAlt - bAlt) < 1.35 && dSq < minSep * minSep && dSq > 1e-6) {
+                    const dLen = Math.sqrt(dSq);
+                    const push = (minSep - dLen) * 0.5;
+                    a.sim.pos.x -= sdx / dLen * push;
+                    a.sim.pos.z -= sdz / dLen * push;
+                    b.sim.pos.x += sdx / dLen * push;
+                    b.sim.pos.z += sdz / dLen * push;
+                  }
+                }
+                if (!canSlotDamage(a, b)) continue;
+                if (a.sim.meleeKind && b.sim.meleeKind && !a.sim.meleeHitDone && !b.sim.meleeHitDone && !a.sim.combat.ko && !b.sim.combat.ko) {
+                  const aMeta = getMeleeStrikeMeta(a.element, a.sim.meleeKind, a.sim.meleeComboStep, a.sim.meleeVariant);
+                  const bMeta = getMeleeStrikeMeta(b.element, b.sim.meleeKind, b.sim.meleeComboStep, b.sim.meleeVariant);
+                  const aProg = a.sim.meleeElapsed / Math.max(0.05, a.sim.meleeDuration);
+                  const bProg = b.sim.meleeElapsed / Math.max(0.05, b.sim.meleeDuration);
+                  if (aProg >= aMeta.hitStart - 0.05 && aProg <= aMeta.hitEnd + 0.04 && bProg >= bMeta.hitStart - 0.05 && bProg <= bMeta.hitEnd + 0.04) {
+                    const mdx = b.sim.pos.x - a.sim.pos.x;
+                    const mdz = b.sim.pos.z - a.sim.pos.z;
+                    const mDist = Math.hypot(mdx, mdz);
+                    if (mDist <= 1.65 && Math.abs(aAlt - bAlt) <= 1.25) {
+                      a.sim.meleeHitDone = true;
+                      b.sim.meleeHitDone = true;
+                      const nx = mDist > 0.05 ? mdx / mDist : Math.sin(a.sim.heading);
+                      const nz = mDist > 0.05 ? mdz / mDist : Math.cos(a.sim.heading);
+                      a.sim.combat.vel.x = -nx * 3.1;
+                      a.sim.combat.vel.z = -nz * 3.1;
+                      b.sim.combat.vel.x = nx * 3.1;
+                      b.sim.combat.vel.z = nz * 3.1;
+                      const cx = (a.sim.pos.x + b.sim.pos.x) * 0.5;
+                      const cy = Math.max(0.6, (aAlt + bAlt) * 0.5 + 1.05);
+                      const cz = (a.sim.pos.z + b.sim.pos.z) * 0.5;
+                      combatVfx.spawnShockRing(cx, cy, cz, 16774064, 2.8);
+                      combatVfx.spawnBlastFlash(cx, cy, cz, 16774064, 1.65, 0.24);
+                      combatVfx.spawnSparks(cx, cy, cz, 16765286, 18, 6.2);
+                      hitStopTimer = Math.max(hitStopTimer, 0.085);
+                      cameraShake = Math.max(cameraShake, 0.24);
+                      clashBannerText = "STRIKE CLASH!";
+                      clashBannerTimer = 0.95;
+                      _spatialScratch.x = cx;
+                      _spatialScratch.y = cy;
+                      _spatialScratch.z = cz;
+                      _spatialScratch.vx = 0;
+                      _spatialScratch.vy = 0;
+                      _spatialScratch.vz = 0;
+                      _spatialScratch.gainScale = a.index === localPrimIdx || b.index === localPrimIdx ? 1 : 0.88;
+                      _spatialScratch.dopplerScale = 1;
+                      soundEngine.playMeleeImpact("punch", 2, false, true, 1, _spatialScratch);
+                      emitKinesisSfx("melee_clash", a.index, a.element, 1.2);
+                      if (isWifiHost) {
+                        networkSession.sendHostCombatEvent("melee_clash", {
+                          slotA: a.index,
+                          slotB: b.index,
+                          element: a.element,
+                          pos: { x: cx, y: cy, z: cz }
+                        });
+                      }
+                    }
+                  }
+                }
+                const combatRes = resolveElementalCombat(
+                  a.sim.pos,
+                  aAlt,
+                  a.element,
+                  getSlotBendingSystem(i, a.element),
+                  a.water,
+                  a.fire,
+                  a.air,
+                  a.sim.combat,
+                  b.sim.pos,
+                  bAlt,
+                  b.element,
+                  getSlotBendingSystem(j, b.element),
+                  b.water,
+                  b.fire,
+                  b.air,
+                  b.sim.combat,
+                  combatVfx,
+                  stepDt,
+                  a.earth,
+                  b.earth,
+                  isWifiHost
+                );
+                if (isWifiHost && combatRes.events && combatRes.events.length > 0) {
+                  for (let ei = 0; ei < combatRes.events.length; ei++) {
+                    const cev = combatRes.events[ei];
+                    const atkSlotIdx = cev.attackerSide === "player" ? a.index : cev.attackerSide === "enemy" ? b.index : -1;
+                    const vicSlotIdx = cev.victimSide === "player" ? a.index : cev.victimSide === "enemy" ? b.index : -1;
+                    if (cev.kind === "hit") {
+                      networkSession.sendHostCombatEvent("hit", {
+                        kind: cev.hitKind ?? "bending",
+                        attacker: atkSlotIdx >= 0 ? atkSlotIdx : a.index,
+                        victim: vicSlotIdx >= 0 ? vicSlotIdx : b.index,
+                        element: cev.element,
+                        damage: cev.damage ?? 0,
+                        launch: Boolean(cev.launch),
+                        hitStop: cev.hitStop,
+                        shake: cev.cameraShake,
+                        pos: { x: cev.x, y: cev.y, z: cev.z }
+                      });
+                    } else {
+                      networkSession.sendHostCombatEvent("clash_fx", {
+                        slotA: a.index,
+                        slotB: b.index,
+                        attackerSlot: atkSlotIdx,
+                        fxKind: cev.fxKind ?? "clash",
+                        element: cev.element,
+                        hitStop: cev.hitStop,
+                        shake: cev.cameraShake,
+                        label: cev.label,
+                        pos: { x: cev.x, y: cev.y, z: cev.z }
+                      });
+                    }
+                  }
+                }
+                if (combatRes.hitStop > 0) hitStopTimer = Math.max(hitStopTimer, combatRes.hitStop);
+                if (combatRes.cameraShake > 0) cameraShake = Math.max(cameraShake, combatRes.cameraShake);
+                if (combatRes.clashLabel) {
+                  clashBannerText = combatRes.clashLabel;
+                  clashBannerTimer = 1.05;
+                }
+                if (combatRes.closeCall) triggerCloseCall(combatRes.closeCall);
+              }
+            }
+            for (let k = 0; k < MAX_FIGHTERS; k++) {
+              const s = slots[k];
+              if (!s.active || s.sim.combat.ko) continue;
+              const sAltPost = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
+              _postSpatialScratch.x = s.sim.pos.x;
+              _postSpatialScratch.y = sAltPost + 1;
+              _postSpatialScratch.z = s.sim.pos.z;
+              _postSpatialScratch.vx = s.sim.velX;
+              _postSpatialScratch.vy = s.sim.velY;
+              _postSpatialScratch.vz = s.sim.velZ;
+              _postSpatialScratch.gainScale = s.index === localPrimIdx ? 1 : 0.88;
+              const sPostSpatial = _postSpatialScratch;
+              if (s.element === "water") {
+                const impactSplash = s.water.consumeWaterPunchSplash();
+                if (impactSplash > 0) {
+                  s.waterPunchSoundOn = false;
+                  soundEngine.triggerWaterPunchSolidSplash(`slot-${s.index}`, impactSplash, sPostSpatial);
+                  emitKinesisSfx("water_splash", s.index, s.element, impactSplash);
+                }
+                for (let w2 = 0; w2 < 6; w2++) {
+                  const octImpactSplash = s.water.consumeOctopusWhipSplash(w2);
+                  if (octImpactSplash > 0) {
+                    soundEngine.triggerWaterOctopusWhipSplash(`slot-${s.index}`, w2, octImpactSplash, sPostSpatial);
+                  }
+                }
+              }
+              let smash = s.earth.consumeBoulderBreak();
+              while (smash) {
+                soundEngine.triggerEarthBoulderSmash(smash.intensity, 1, smash);
+                emitKinesisSfx("earth_break", s.index, s.element, smash.intensity);
+                smash = s.earth.consumeBoulderBreak();
+              }
+              let airImp = s.air.consumeAirImpact();
+              while (airImp) {
+                soundEngine.playAirImpact(
+                  airImp.intensity,
+                  1,
+                  airImp.hasPos ? airImp : sPostSpatial
+                );
+                emitKinesisSfx("air_impact", s.index, s.element, airImp.intensity);
+                airImp = s.air.consumeAirImpact();
+              }
+              let fireImp = s.fire.consumeFireImpact();
+              while (fireImp) {
+                soundEngine.playFireImpact(
+                  fireImp.intensity,
+                  fireImp.isSteam,
+                  1,
+                  fireImp.hasPos ? fireImp : sPostSpatial
+                );
+                emitKinesisSfx("fire_impact", s.index, s.element, fireImp.intensity);
+                fireImp = s.fire.consumeFireImpact();
+              }
+            }
+            for (let k = 0; k < MAX_FIGHTERS; k++) {
+              const s = slots[k];
+              if (!s.active) continue;
+              const c = s.sim.combat;
+              const hAlt = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
+              _spatialScratch.x = s.sim.pos.x;
+              _spatialScratch.y = hAlt + 1.45;
+              _spatialScratch.z = s.sim.pos.z;
+              _spatialScratch.vx = s.sim.velX;
+              _spatialScratch.vy = s.sim.velY;
+              _spatialScratch.vz = s.sim.velZ;
+              _spatialScratch.gainScale = s.index === localPrimIdx ? 1 : 0.88;
+              _spatialScratch.dopplerScale = 1;
+              if (!s.prevKo && c.ko) {
+                soundEngine.playVoiceHurt(s.index, "ko", 1, _spatialScratch);
+                emitKinesisSfx("voice_hurt", s.index, s.element, 1.35);
+              } else if (c.reaction !== "none" && (s.prevReaction === "none" || c.reactionAge < s.prevReactionAge - 0.02)) {
+                const sev = c.reaction === "launched" || c.reaction === "knockdown" ? "launch" : "light";
+                soundEngine.playVoiceHurt(s.index, sev, 1, _spatialScratch);
+                emitKinesisSfx("voice_hurt", s.index, s.element, sev === "launch" ? 1.05 : 0.72);
+              } else if (c.hp < s.prevHp - 2.6 && !c.ko) {
+                soundEngine.playVoiceHurt(s.index, "light", 1, _spatialScratch);
+                emitKinesisSfx("voice_hurt", s.index, s.element, 0.7);
+              }
+              s.prevHp = c.hp;
+              s.prevKo = c.ko;
+              s.prevReaction = c.reaction;
+              s.prevReactionAge = c.reactionAge;
+            }
           }
         }
-        if (activeTrapOut.hitStop > 0) hitStopTimer = Math.max(hitStopTimer, activeTrapOut.hitStop);
-        if (activeTrapOut.cameraShake > 0) cameraShake = Math.max(cameraShake, activeTrapOut.cameraShake);
-        if (activeTrapOut.bannerText) {
-          clashBannerText = activeTrapOut.bannerText;
-          clashBannerTimer = 1.1;
-        }
+      }
+      const dynTheme = p.arenaTheme ?? "training";
+      arenaEnv.getWindVector(dynTheme, elapsed, _windVecTmp);
+      const dynStepDt = Math.max(1e-3, simDt);
+      if (isWifiJoiner) {
+        applyJoinerInterpolatedPuppetState(performance.now() - 100, localPrimIdx, dynStepDt);
+        const trappedVictimIdx = wifiPuppetTrappedBy.findIndex((x) => x !== null);
+        const trapCameraFocus = trapSys.updateJoinerMirror(
+          dynStepDt,
+          (idx) => {
+            const ts = slots[idx];
+            return ts && ts.active ? buildTrapParticipant(ts) : null;
+          },
+          trappedVictimIdx,
+          trappedVictimIdx >= 0 ? wifiPuppetTrappedBy[trappedVictimIdx] : null,
+          trappedVictimIdx >= 0 ? wifiPuppetTrapBreak[trappedVictimIdx] : 0,
+          trappedVictimIdx >= 0 ? wifiPuppetBreakPulses[trappedVictimIdx] : 0
+        );
+        const trapStageNow = trapSys.getStage();
+        activeTrapOut = {
+          ...lastTrapOut,
+          stage: trapStageNow,
+          casterSlot: trapSys.casterSlot,
+          victimSlot: trapSys.victimSlot,
+          trapElement: trapSys.getTrapElement(),
+          cameraFocus: trapCameraFocus,
+          victimHeld: trapStageNow === "post_hit_open" || trapStageNow === "trapped",
+          victimTrapped: trapStageNow === "trapped",
+          victimBreakProgress: trappedVictimIdx >= 0 ? wifiPuppetTrapBreak[trappedVictimIdx] : 0
+        };
+        lastTrapOut = activeTrapOut;
         for (let i = 0; i < MAX_FIGHTERS; i++) {
           const s = slots[i];
           if (!s.visible) {
@@ -5628,284 +7494,157 @@ const Viewport3D = ({
             soundEngine.updateFireRideAudio(`fire-ride-${i}`, false, false, 0, 0, 0, 0);
             continue;
           }
+          const f = s.sim;
+          const el = s.element;
+          const rMode = wifiPuppetRideModes[i];
+          const isSpecialFlight = rMode === "special" && !f.combat.ko;
+          const isNormalRide = rMode === "normal" && !f.isAirborne && !f.combat.ko;
+          const isRidingVisual = isNormalRide || isSpecialFlight;
+          const groundFloorY = wifiPuppetGroundFloors[i];
+          const speedMs = Math.hypot(f.velX, f.velZ);
+          const curCharAlt = isSpecialFlight ? f.flightAlt : Math.max(f.jumpY, f.currentRideLift);
+          const incapacitated = f.combat.ko || f.combat.reaction !== "none" || wifiPuppetTrappedBy[i] !== null;
+          if (f.sprintHoldBlend > 0.6 && !wifiPuppetSprintBurstDone[i] && !incapacitated && speedMs > 4.4) {
+            wifiPuppetSprintBurstDone[i] = true;
+            const burstY = (isSpecialFlight ? f.flightAlt : Math.max(groundFloorY, f.currentRideLift)) + 0.08;
+            const elRingHex = el === "fire" ? 16486972 : el === "water" ? 3718648 : el === "air" ? 14742270 : 14261086;
+            combatVfx.spawnShockRing(f.pos.x, burstY, f.pos.z, elRingHex, 1.55);
+            combatVfx.spawnSparks(f.pos.x, burstY + 0.2, f.pos.z, elRingHex, 8, 4.2);
+          } else if (f.sprintHoldBlend < 0.16) {
+            wifiPuppetSprintBurstDone[i] = false;
+          }
+          if (f.sprintHoldBlend > 0.45 && speedMs > 4.6 && !incapacitated && !f.dodgeActive) {
+            wifiPuppetSprintVfxAcc[i] += dynStepDt;
+            if (wifiPuppetSprintVfxAcc[i] >= 0.068) {
+              wifiPuppetSprintVfxAcc[i] = 0;
+              const trailY = (isSpecialFlight ? f.flightAlt : Math.max(groundFloorY, f.currentRideLift)) + 0.14;
+              const sideJ = (seededRandom() - 0.5) * 0.56;
+              const perpX = Math.cos(f.heading) * sideJ;
+              const perpZ = -Math.sin(f.heading) * sideJ;
+              const bTrailHex = el === "fire" ? 16628340 : el === "water" ? 8246268 : el === "air" ? 14742270 : 15194309;
+              combatVfx.spawnLimbTrail(f.pos.x + perpX, trailY + 0.55 + seededRandom() * 0.45, f.pos.z + perpZ, bTrailHex, 0.72);
+              if (!isRidingVisual && !f.isAirborne) {
+                combatVfx.spawnSteamCloud(f.pos.x - Math.sin(f.heading) * 0.25, trailY, f.pos.z - Math.cos(f.heading) * 0.25, 1, 0.36);
+              }
+            }
+          } else {
+            wifiPuppetSprintVfxAcc[i] = 0;
+          }
+          if (f.meleeKind) {
+            const meta = getMeleeStrikeMeta(el, f.meleeKind, f.meleeComboStep, f.meleeVariant);
+            const meleeProgNow = Math.min(1, f.meleeElapsed / Math.max(0.05, f.meleeDuration));
+            if (meleeProgNow >= 0.12 && meleeProgNow <= 0.42) {
+              getLimbWorldPos(s.rig, meta.activeLimb, _limbCurTmp);
+              f.meleeTrailAcc += dynStepDt;
+              if (f.meleeTrailAcc >= 0.014) {
+                f.meleeTrailAcc = 0;
+                combatVfx.spawnLimbTrail(
+                  _limbCurTmp.x,
+                  _limbCurTmp.y,
+                  _limbCurTmp.z,
+                  getElementAccentHex(el),
+                  f.meleeComboStep >= 3 ? 1.55 : f.meleeComboStep === 2 ? 1.32 : 1.05
+                );
+              }
+            }
+          }
           const tgtSlot = slots[s.focusedTargetSlot] ?? slots[i === 0 ? 1 : 0];
           const tgtAlt = Math.max(tgtSlot.sim.jumpY, tgtSlot.sim.flightAlt, tgtSlot.sim.currentRideLift);
           const aim = isCombat ? _slotAimTargets[i].set(tgtSlot.sim.pos.x, tgtAlt + 1, tgtSlot.sim.pos.z) : null;
-          const sc = stepControllers[i];
-          s.isChargingThisFrame = sc.ctrl.charging || sc.ctrl.chargeType !== null;
-          s.totalLift = updateFighterStep(
+          stepSlotRideVisualsAndAudio(
             i,
-            sc.moveDir,
-            sc.moveMag,
-            sc.ctrl.dodgeDir,
-            sc.rideMode,
-            sc.ctrl.jump,
-            sc.ctrl.ascend,
-            sc.ctrl.descend,
-            sc.ctrl.triggerAttack,
-            sc.ctrl.triggerMelee,
-            sc.ctrl.triggerSpecial,
-            sc.ctrl.chargeType,
-            isCombat,
-            tgtSlot.index,
-            aim,
-            activeTrapOut,
-            sc.activeCam,
-            stepDt
+            isRidingVisual,
+            isSpecialFlight,
+            isNormalRide,
+            groundFloorY,
+            speedMs,
+            dynStepDt,
+            false
+          );
+          stepSlotBendingVisualsAndAudio(i, incapacitated, curCharAlt, aim, camera, dynStepDt);
+          s.rig.updateDynamics(
+            dynStepDt,
+            s.lastDynVelX,
+            s.lastDynVelY,
+            s.lastDynVelZ,
+            s.sim.smoothedHeadingVel,
+            s.lastDynSpeedMs,
+            s.lastDynAirborne,
+            _windVecTmp.x,
+            _windVecTmp.y,
+            elapsed
           );
         }
-        if (isCombat) {
-          for (let i = 0; i < MAX_FIGHTERS; i++) {
-            const a = slots[i];
-            if (!a.visible) continue;
-            const aAlt = Math.max(a.sim.jumpY, a.sim.flightAlt, a.sim.currentRideLift);
-            for (let j = i + 1; j < MAX_FIGHTERS; j++) {
-              const b = slots[j];
-              if (!b.visible) continue;
-              const bAlt = Math.max(b.sim.jumpY, b.sim.flightAlt, b.sim.currentRideLift);
-              if (!a.sim.combat.ko && !b.sim.combat.ko && a.sim.combat.reaction !== "knockdown" && b.sim.combat.reaction !== "knockdown") {
-                const sdx = b.sim.pos.x - a.sim.pos.x;
-                const sdz = b.sim.pos.z - a.sim.pos.z;
-                const dSq = sdx * sdx + sdz * sdz;
-                const minSep = areSlotsAllied(a, b) ? 1.02 : 0.76;
-                if (Math.abs(aAlt - bAlt) < 1.35 && dSq < minSep * minSep && dSq > 1e-6) {
-                  const dLen = Math.sqrt(dSq);
-                  const push = (minSep - dLen) * 0.5;
-                  a.sim.pos.x -= sdx / dLen * push;
-                  a.sim.pos.z -= sdz / dLen * push;
-                  b.sim.pos.x += sdx / dLen * push;
-                  b.sim.pos.z += sdz / dLen * push;
-                }
-              }
-              if (!canSlotDamage(a, b)) continue;
-              if (a.sim.meleeKind && b.sim.meleeKind && !a.sim.meleeHitDone && !b.sim.meleeHitDone && !a.sim.combat.ko && !b.sim.combat.ko) {
-                const aMeta = getMeleeStrikeMeta(a.element, a.sim.meleeKind, a.sim.meleeComboStep, a.sim.meleeVariant);
-                const bMeta = getMeleeStrikeMeta(b.element, b.sim.meleeKind, b.sim.meleeComboStep, b.sim.meleeVariant);
-                const aProg = a.sim.meleeElapsed / Math.max(0.05, a.sim.meleeDuration);
-                const bProg = b.sim.meleeElapsed / Math.max(0.05, b.sim.meleeDuration);
-                if (aProg >= aMeta.hitStart - 0.05 && aProg <= aMeta.hitEnd + 0.04 && bProg >= bMeta.hitStart - 0.05 && bProg <= bMeta.hitEnd + 0.04) {
-                  const mdx = b.sim.pos.x - a.sim.pos.x;
-                  const mdz = b.sim.pos.z - a.sim.pos.z;
-                  const mDist = Math.hypot(mdx, mdz);
-                  if (mDist <= 1.65 && Math.abs(aAlt - bAlt) <= 1.25) {
-                    a.sim.meleeHitDone = true;
-                    b.sim.meleeHitDone = true;
-                    const nx = mDist > 0.05 ? mdx / mDist : Math.sin(a.sim.heading);
-                    const nz = mDist > 0.05 ? mdz / mDist : Math.cos(a.sim.heading);
-                    a.sim.combat.vel.x = -nx * 3.1;
-                    a.sim.combat.vel.z = -nz * 3.1;
-                    b.sim.combat.vel.x = nx * 3.1;
-                    b.sim.combat.vel.z = nz * 3.1;
-                    const cx = (a.sim.pos.x + b.sim.pos.x) * 0.5;
-                    const cy = Math.max(0.6, (aAlt + bAlt) * 0.5 + 1.05);
-                    const cz = (a.sim.pos.z + b.sim.pos.z) * 0.5;
-                    combatVfx.spawnShockRing(cx, cy, cz, 16774064, 2.8);
-                    combatVfx.spawnBlastFlash(cx, cy, cz, 16774064, 1.65, 0.24);
-                    combatVfx.spawnSparks(cx, cy, cz, 16765286, 18, 6.2);
-                    hitStopTimer = Math.max(hitStopTimer, 0.085);
-                    cameraShake = Math.max(cameraShake, 0.24);
-                    clashBannerText = "STRIKE CLASH!";
-                    clashBannerTimer = 0.95;
-                    _spatialScratch.x = cx;
-                    _spatialScratch.y = cy;
-                    _spatialScratch.z = cz;
-                    _spatialScratch.vx = 0;
-                    _spatialScratch.vy = 0;
-                    _spatialScratch.vz = 0;
-                    _spatialScratch.gainScale = a.index === localPrimIdx || b.index === localPrimIdx ? 1 : 0.88;
-                    _spatialScratch.dopplerScale = 1;
-                    soundEngine.playMeleeImpact("punch", 2, false, true, 1, _spatialScratch);
-                    emitKinesisSfx("melee_clash", a.index, a.element, 1.2);
-                  }
-                }
-              }
-              const combatRes = resolveElementalCombat(
-                a.sim.pos,
-                aAlt,
-                a.element,
-                getSlotBendingSystem(i, a.element),
-                a.water,
-                a.fire,
-                a.air,
-                a.sim.combat,
-                b.sim.pos,
-                bAlt,
-                b.element,
-                getSlotBendingSystem(j, b.element),
-                b.water,
-                b.fire,
-                b.air,
-                b.sim.combat,
-                combatVfx,
-                stepDt,
-                a.earth,
-                b.earth
-              );
-              if (combatRes.hitStop > 0) hitStopTimer = Math.max(hitStopTimer, combatRes.hitStop);
-              if (combatRes.cameraShake > 0) cameraShake = Math.max(cameraShake, combatRes.cameraShake);
-              if (combatRes.clashLabel) {
-                clashBannerText = combatRes.clashLabel;
-                clashBannerTimer = 1.05;
-              }
-              if (combatRes.closeCall) triggerCloseCall(combatRes.closeCall);
-            }
-          }
-          for (let k = 0; k < MAX_FIGHTERS; k++) {
-            const s = slots[k];
-            if (!s.active || s.sim.combat.ko) continue;
-            const sAltPost = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
-            _postSpatialScratch.x = s.sim.pos.x;
-            _postSpatialScratch.y = sAltPost + 1;
-            _postSpatialScratch.z = s.sim.pos.z;
-            _postSpatialScratch.vx = s.sim.velX;
-            _postSpatialScratch.vy = s.sim.velY;
-            _postSpatialScratch.vz = s.sim.velZ;
-            _postSpatialScratch.gainScale = s.index === localPrimIdx ? 1 : 0.88;
-            const sPostSpatial = _postSpatialScratch;
-            if (s.element === "water") {
-              const impactSplash = s.water.consumeWaterPunchSplash();
-              if (impactSplash > 0) {
-                s.waterPunchSoundOn = false;
-                soundEngine.triggerWaterPunchSolidSplash(`slot-${s.index}`, impactSplash, sPostSpatial);
-                emitKinesisSfx("water_splash", s.index, s.element, impactSplash);
-              }
-              for (let w2 = 0; w2 < 6; w2++) {
-                const octImpactSplash = s.water.consumeOctopusWhipSplash(w2);
-                if (octImpactSplash > 0) {
-                  soundEngine.triggerWaterOctopusWhipSplash(`slot-${s.index}`, w2, octImpactSplash, sPostSpatial);
-                }
-              }
-            }
-            let smash = s.earth.consumeBoulderBreak();
-            while (smash) {
-              soundEngine.triggerEarthBoulderSmash(smash.intensity, 1, smash);
-              emitKinesisSfx("earth_break", s.index, s.element, smash.intensity);
-              smash = s.earth.consumeBoulderBreak();
-            }
-            let airImp = s.air.consumeAirImpact();
-            while (airImp) {
-              soundEngine.playAirImpact(
-                airImp.intensity,
-                1,
-                airImp.hasPos ? airImp : sPostSpatial
-              );
-              emitKinesisSfx("air_impact", s.index, s.element, airImp.intensity);
-              airImp = s.air.consumeAirImpact();
-            }
-            let fireImp = s.fire.consumeFireImpact();
-            while (fireImp) {
-              soundEngine.playFireImpact(
-                fireImp.intensity,
-                fireImp.isSteam,
-                1,
-                fireImp.hasPos ? fireImp : sPostSpatial
-              );
-              emitKinesisSfx("fire_impact", s.index, s.element, fireImp.intensity);
-              fireImp = s.fire.consumeFireImpact();
-            }
-          }
-          for (let k = 0; k < MAX_FIGHTERS; k++) {
-            const s = slots[k];
-            if (!s.active) continue;
-            const c = s.sim.combat;
-            const hAlt = Math.max(s.sim.jumpY, s.sim.flightAlt, s.sim.currentRideLift);
-            _spatialScratch.x = s.sim.pos.x;
-            _spatialScratch.y = hAlt + 1.45;
-            _spatialScratch.z = s.sim.pos.z;
-            _spatialScratch.vx = s.sim.velX;
-            _spatialScratch.vy = s.sim.velY;
-            _spatialScratch.vz = s.sim.velZ;
-            _spatialScratch.gainScale = s.index === localPrimIdx ? 1 : 0.88;
-            _spatialScratch.dopplerScale = 1;
-            if (!s.prevKo && c.ko) {
-              soundEngine.playVoiceHurt(s.index, "ko", 1, _spatialScratch);
-              emitKinesisSfx("voice_hurt", s.index, s.element, 1.35);
-            } else if (c.reaction !== "none" && (s.prevReaction === "none" || c.reactionAge < s.prevReactionAge - 0.02)) {
-              const sev = c.reaction === "launched" || c.reaction === "knockdown" ? "launch" : "light";
-              soundEngine.playVoiceHurt(s.index, sev, 1, _spatialScratch);
-              emitKinesisSfx("voice_hurt", s.index, s.element, sev === "launch" ? 1.05 : 0.72);
-            } else if (c.hp < s.prevHp - 2.6 && !c.ko) {
-              soundEngine.playVoiceHurt(s.index, "light", 1, _spatialScratch);
-              emitKinesisSfx("voice_hurt", s.index, s.element, 0.7);
-            }
-            s.prevHp = c.hp;
-            s.prevKo = c.ko;
-            s.prevReaction = c.reaction;
-            s.prevReactionAge = c.reactionAge;
+      } else {
+        for (let i = 0; i < MAX_FIGHTERS; i++) {
+          const s = slots[i];
+          if (!s.active || !s.remoteCorrection.active) continue;
+          s.remoteCorrection.timer -= rawDt;
+          const alpha = 1 - Math.exp(-9.5 * rawDt);
+          s.sim.pos.x = THREE.MathUtils.lerp(s.sim.pos.x, s.remoteCorrection.x, alpha);
+          s.sim.pos.z = THREE.MathUtils.lerp(s.sim.pos.z, s.remoteCorrection.z, alpha);
+          s.sim.heading += shortestAngleDiff(s.sim.heading, s.remoteCorrection.heading) * alpha;
+          if (s.remoteCorrection.timer <= 0 || Math.hypot(s.remoteCorrection.x - s.sim.pos.x, s.remoteCorrection.z - s.sim.pos.z) < 0.02) {
+            s.remoteCorrection.active = false;
           }
         }
-      }
-      for (let i = 0; i < MAX_FIGHTERS; i++) {
-        const s = slots[i];
-        if (!s.active || !s.remoteCorrection.active) continue;
-        s.remoteCorrection.timer -= rawDt;
-        const alpha = 1 - Math.exp(-9.5 * rawDt);
-        s.sim.pos.x = THREE.MathUtils.lerp(s.sim.pos.x, s.remoteCorrection.x, alpha);
-        s.sim.pos.z = THREE.MathUtils.lerp(s.sim.pos.z, s.remoteCorrection.z, alpha);
-        s.sim.heading += shortestAngleDiff(s.sim.heading, s.remoteCorrection.heading) * alpha;
-        if (s.remoteCorrection.timer <= 0 || Math.hypot(s.remoteCorrection.x - s.sim.pos.x, s.remoteCorrection.z - s.sim.pos.z) < 0.02) {
-          s.remoteCorrection.active = false;
-        }
-      }
-      const renderAlpha = isWifi ? THREE.MathUtils.clamp(simAccumulator / FIXED_SIM_DT, 0, 1) : 1;
-      const dynTheme = p.arenaTheme ?? "training";
-      arenaEnv.getWindVector(dynTheme, elapsed, _windVecTmp);
-      const dynStepDt = Math.max(1e-3, simDt);
-      for (let i = 0; i < MAX_FIGHTERS; i++) {
-        const s = slots[i];
-        if (!s.visible) continue;
-        if (isWifi && s.hasRenderSnapshot && renderAlpha < 0.999) {
-          s.renderX = THREE.MathUtils.lerp(s.renderPrevX, s.sim.pos.x, renderAlpha);
-          s.renderZ = THREE.MathUtils.lerp(s.renderPrevZ, s.sim.pos.z, renderAlpha);
-          s.renderHeading = s.renderPrevHeading + shortestAngleDiff(s.renderPrevHeading, s.sim.heading) * renderAlpha;
-          s.renderLift = THREE.MathUtils.lerp(s.renderPrevLift, s.totalLift, renderAlpha);
-          const interpYaw = s.renderPrevRootYaw + shortestAngleDiff(s.renderPrevRootYaw, s.targetRootYaw) * renderAlpha;
-          for (let ak = 0; ak < ANGLE_KEYS.length; ak++) {
-            const key = ANGLE_KEYS[ak];
-            _renderAnglesTmp[key] = THREE.MathUtils.lerp(s.renderPrevAngles[key], s.sim.currentAngles[key], renderAlpha);
-          }
-          s.rig.root.position.set(s.renderX, 0, s.renderZ);
-          s.rig.root.rotation.y = interpYaw;
-          applyJointAngles(
-            s.rig,
-            _renderAnglesTmp,
-            s.renderLift,
-            false,
-            s.lastKnockdownBlend,
-            s.lastSkipClamp,
-            s.lastGroundClampWeight
-          );
-        } else {
-          s.renderX = s.sim.pos.x;
-          s.renderZ = s.sim.pos.z;
-          s.renderHeading = s.sim.heading;
-          s.renderLift = s.totalLift;
-          if (isWifi && substepsToRun === 0) {
+        const renderAlpha = isWifi ? THREE.MathUtils.clamp(simAccumulator / FIXED_SIM_DT, 0, 1) : 1;
+        for (let i = 0; i < MAX_FIGHTERS; i++) {
+          const s = slots[i];
+          if (!s.visible) continue;
+          if (isWifi && s.hasRenderSnapshot && renderAlpha < 0.999) {
+            s.renderX = THREE.MathUtils.lerp(s.renderPrevX, s.sim.pos.x, renderAlpha);
+            s.renderZ = THREE.MathUtils.lerp(s.renderPrevZ, s.sim.pos.z, renderAlpha);
+            s.renderHeading = s.renderPrevHeading + shortestAngleDiff(s.renderPrevHeading, s.sim.heading) * renderAlpha;
+            s.renderLift = THREE.MathUtils.lerp(s.renderPrevLift, s.totalLift, renderAlpha);
+            const interpYaw = s.renderPrevRootYaw + shortestAngleDiff(s.renderPrevRootYaw, s.targetRootYaw) * renderAlpha;
+            for (let ak = 0; ak < ANGLE_KEYS.length; ak++) {
+              const key = ANGLE_KEYS[ak];
+              _renderAnglesTmp[key] = THREE.MathUtils.lerp(s.renderPrevAngles[key], s.sim.currentAngles[key], renderAlpha);
+            }
             s.rig.root.position.set(s.renderX, 0, s.renderZ);
-            s.rig.root.rotation.y = s.targetRootYaw;
+            s.rig.root.rotation.y = interpYaw;
+            applyJointAngles(
+              s.rig,
+              _renderAnglesTmp,
+              s.renderLift,
+              false,
+              s.lastKnockdownBlend,
+              s.lastSkipClamp,
+              s.lastGroundClampWeight
+            );
+          } else {
+            s.renderX = s.sim.pos.x;
+            s.renderZ = s.sim.pos.z;
+            s.renderHeading = s.sim.heading;
+            s.renderLift = s.totalLift;
+            if (isWifi) {
+              s.rig.root.position.set(s.renderX, 0, s.renderZ);
+              s.rig.root.rotation.y = s.targetRootYaw;
+            }
           }
+          s.rig.updateDynamics(
+            dynStepDt,
+            s.lastDynVelX,
+            s.lastDynVelY,
+            s.lastDynVelZ,
+            s.sim.smoothedHeadingVel,
+            s.lastDynSpeedMs,
+            s.lastDynAirborne,
+            _windVecTmp.x,
+            _windVecTmp.y,
+            elapsed
+          );
         }
-        s.rig.updateDynamics(
-          dynStepDt,
-          s.lastDynVelX,
-          s.lastDynVelY,
-          s.lastDynVelZ,
-          s.sim.smoothedHeadingVel,
-          s.lastDynSpeedMs,
-          s.lastDynAirborne,
-          _windVecTmp.x,
-          _windVecTmp.y,
-          elapsed
-        );
       }
-      if (isWifi && networkSession.getRole() === "host") {
+      if (isWifiHost) {
         snapshotBroadcastTimer += rawDt;
-        if (snapshotBroadcastTimer >= 0.1) {
+        if (snapshotBroadcastTimer >= 0.05) {
           snapshotBroadcastTimer = 0;
           networkSession.sendHostSnapshot(buildGameSnapshot());
         }
       }
-      if (isCombat) {
+      if (isCombat && !isWifiJoiner) {
         if (isEndless) {
           const p0 = slots[0];
           const p0Alt = Math.max(p0.sim.jumpY, p0.sim.flightAlt, p0.sim.currentRideLift);
@@ -5962,6 +7701,13 @@ const Viewport3D = ({
               cameraShake = Math.max(cameraShake, 0.24);
               combatVfx.spawnShockRing(s.sim.pos.x, kAlt + 0.55, s.sim.pos.z, 16765286, 2.6);
               combatVfx.spawnSparks(s.sim.pos.x, kAlt + 0.95, s.sim.pos.z, 16774064, 16, 5.6);
+              if (isWifiHost) {
+                networkSession.sendHostCombatEvent("ko", {
+                  slot: i,
+                  element: s.element,
+                  pos: { x: s.sim.pos.x, y: kAlt, z: s.sim.pos.z }
+                });
+              }
             }
           }
           const timedOut = Boolean(cfg?.timeLimitSec && cfg.timeLimitSec > 0 && roundTimeRemaining <= 0);
@@ -5993,6 +7739,16 @@ const Viewport3D = ({
               koMoment.focusSlot = lastFallenIdx >= 0 ? lastFallenIdx : winSlot.index;
               hitStopTimer = Math.max(hitStopTimer, 0.15);
               cameraShake = Math.max(cameraShake, 0.3);
+              if (isWifiHost) {
+                networkSession.sendHostCombatEvent("round_end", {
+                  roundScoreA,
+                  roundScoreB,
+                  ffaScores: [...ffaScores],
+                  roundWinner,
+                  matchWinner,
+                  matchWinnerLabel
+                });
+              }
             }
           } else {
             const aliveA = slots.some((s) => s.active && s.team === "A" && !s.sim.combat.ko);
@@ -6028,6 +7784,16 @@ const Viewport3D = ({
               koMoment.focusSlot = lastFallenIdx >= 0 ? lastFallenIdx : slots.findIndex((s) => s.active && s.team !== winTeam) ?? 1;
               hitStopTimer = Math.max(hitStopTimer, 0.15);
               cameraShake = Math.max(cameraShake, 0.3);
+              if (isWifiHost) {
+                networkSession.sendHostCombatEvent("round_end", {
+                  roundScoreA,
+                  roundScoreB,
+                  ffaScores: [...ffaScores],
+                  roundWinner,
+                  matchWinner,
+                  matchWinnerLabel
+                });
+              }
             }
           }
           if (roundWinner && !matchWinner && koMoment.active && koMoment.elapsed >= koMoment.duration) {
@@ -6054,6 +7820,13 @@ const Viewport3D = ({
           const koAlt = Math.max(koSlot.sim.jumpY, koSlot.sim.flightAlt, koSlot.sim.currentRideLift);
           combatVfx.spawnShockRing(koSlot.sim.pos.x, koAlt + 0.55, koSlot.sim.pos.z, 16765286, 2.7);
           combatVfx.spawnSparks(koSlot.sim.pos.x, koAlt + 0.95, koSlot.sim.pos.z, 16774064, 18, 6);
+          if (isWifiHost) {
+            networkSession.sendHostCombatEvent("ko", {
+              slot: koSlot.index,
+              element: koSlot.element,
+              pos: { x: koSlot.sim.pos.x, y: koAlt, z: koSlot.sim.pos.z }
+            });
+          }
         }
       }
       let midX = 0;
@@ -6078,7 +7851,7 @@ const Viewport3D = ({
           isCombat ? teamHex : 16765286
         );
         if (s.visible) {
-          const standingFloor = getCombinedRaisedFloorAt(s.renderX, s.renderZ, s.renderLift);
+          const standingFloor = isWifiJoiner ? wifiPuppetGroundFloors[i] : getCombinedRaisedFloorAt(s.renderX, s.renderZ, s.renderLift);
           const heightAboveSurface = Math.max(0, s.renderLift - standingFloor);
           s.shadow.position.set(s.renderX, standingFloor + 8e-3, s.renderZ);
           s.shadow.scale.setScalar(Math.max(0.42, 1 - heightAboveSurface * 0.16));
@@ -6504,8 +8277,10 @@ const Viewport3D = ({
           ) : s.element === "water" ? s.water.hasSpecialSourceNearby(s.sim.pos.x, s.sim.pos.z, slots[0].water) : false;
           const pNum = s.control === "p1" ? 1 : s.control === "p2" ? 2 : s.control === "p3" ? 3 : 4;
           const refRide = s.control !== "ai" && s.control !== "remote" ? p.playerInputsRef?.current?.[pNum]?.rideMode : void 0;
-          const curRide = s.control === "remote" ? s.remoteRideMode : s.gpRideMode !== "none" ? s.gpRideMode : s.control === "p1" && !isMultiplayer ? p.rideMode : s.control === "p2" && p2KbRideMode !== "none" ? p2KbRideMode : refRide ?? "none";
+          const curRide = isWifiJoiner ? wifiPuppetRideModes[s.index] : s.control === "remote" ? s.remoteRideMode : s.gpRideMode !== "none" ? s.gpRideMode : s.control === "p1" && !isMultiplayer ? p.rideMode : s.control === "p2" && p2KbRideMode !== "none" ? p2KbRideMode : refRide ?? "none";
           const fTgt = slots[s.focusedTargetSlot];
+          const trappedElHud = isWifiJoiner ? wifiPuppetTrappedBy[s.index] : activeTrapOut.stage === "trapped" && activeTrapOut.victimSlot === s.index ? activeTrapOut.trapElement : null;
+          const trapBreakHud = isWifiJoiner ? wifiPuppetTrapBreak[s.index] : activeTrapOut.stage === "trapped" && activeTrapOut.victimSlot === s.index ? activeTrapOut.victimBreakProgress : 0;
           return {
             slotIndex: s.index,
             label: s.label,
@@ -6529,14 +8304,14 @@ const Viewport3D = ({
             specialCooldown: s.sim.specialCooldown,
             specialInRange,
             trapCooldown: trapSys.getSlotCooldown(s.index),
-            trappedByElement: activeTrapOut.stage === "trapped" && activeTrapOut.victimSlot === s.index ? activeTrapOut.trapElement : null,
-            trapBreakProgress: activeTrapOut.stage === "trapped" && activeTrapOut.victimSlot === s.index ? activeTrapOut.victimBreakProgress : 0,
+            trappedByElement: trappedElHud,
+            trapBreakProgress: trapBreakHud,
             focusedTargetSlot: s.focusedTargetSlot,
             focusedTargetLabel: fTgt ? `${fTgt.label} (${fTgt.element})` : void 0
           };
         };
         const activeFightersHud = slots.filter((s) => s.active).map(buildFighterHud);
-        const koDone = koMoment.active && koMoment.elapsed >= koMoment.duration;
+        const koDone = koMoment.active && koMoment.elapsed >= koMoment.duration || isWifiJoiner && matchWinner !== null && !koMoment.active;
         const koInProgress = koMoment.active && koMoment.elapsed < koMoment.duration;
         const localTeam = slots[localPrimIdx]?.team ?? "A";
         const finalWinner = isTeamMatch ? matchWinner && koDone ? isFreeForAllMatch() ? matchWinner === "A" ? "player" : "enemy" : matchWinner === localTeam ? "player" : "enemy" : null : isCombat && koDone ? koMoment.winner : null;
@@ -6566,7 +8341,7 @@ const Viewport3D = ({
           endlessWave: isEndless ? endlessWave : void 0,
           endlessDualWave: isEndless ? slots[2].active : false,
           clashText: clashBannerText,
-          trapCutsceneActive: activeTrapOut.cameraFocus.active
+          trapCutsceneActive: isWifiJoiner ? wifiPuppetTrapCutscene : activeTrapOut.cameraFocus.active
         });
       }
       if (isSoftwareGl) afterDraw(tick);
@@ -6578,10 +8353,8 @@ const Viewport3D = ({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       unsubHostSnap();
+      unsubNetEvents();
       const winObj = window;
-      clearInterval(peerPosTimer);
-      window.removeEventListener("kinesis:peer-pos", onPeerPos);
-      window.removeEventListener("kinesis:match-start", onMatchStartClock);
       if (winObj.KinesisGame?.getSnapshot === buildGameSnapshot) {
         delete winObj.KinesisGame;
       }

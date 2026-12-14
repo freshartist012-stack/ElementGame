@@ -194,6 +194,9 @@ function App() {
   const [wifiConfig, setWifiConfig] = useState(void 0);
   const [wifiLobbyOpen, setWifiLobbyOpen] = useState(false);
   const [wifiRole, setWifiRole] = useState(() => networkSession.getRole());
+  const [wifiPauseReq, setWifiPauseReq] = useState(null);
+  const [wifiNotice, setWifiNotice] = useState(null);
+  const wifiNoticeTimerRef = useRef(null);
   const [setupModalMode, setSetupModalMode] = useState(null);
   const hasAndroidBridge = typeof window !== "undefined" && Boolean(window.AndroidBridge);
   const [showSharedTouchPads, setShowSharedTouchPads] = useState(() => {
@@ -386,49 +389,93 @@ function App() {
     setAscendHeld(false);
     setDescendHeld(false);
   }, []);
+  const showWifiNotice = useCallback((msg) => {
+    setWifiNotice(msg);
+    if (wifiNoticeTimerRef.current !== null) {
+      window.clearTimeout(wifiNoticeTimerRef.current);
+    }
+    wifiNoticeTimerRef.current = window.setTimeout(() => {
+      setWifiNotice(null);
+      wifiNoticeTimerRef.current = null;
+    }, 2600);
+  }, []);
   const togglePause = useCallback(() => {
     if (screenRef.current !== "playing") return;
+    if (modeRef.current === "wifi" && networkSession.getRole() === "joiner") {
+      const wantPause = !pausedRef.current;
+      networkSession.sendJoinerPauseRequest(wantPause);
+      showWifiNotice(wantPause ? "Pause request sent to Host" : "Resume request sent to Host");
+      return;
+    }
     setPaused((prev) => {
       const next = !prev;
       if (next) {
         clearTransientInputs();
       }
       if (modeRef.current === "wifi" && networkSession.getRole() === "host") {
-        networkSession.sendHostMatchEvent(next ? "pause" : "resume");
+        networkSession.sendHostMatchEvent(next ? "pause" : "resume", { paused: next });
+        setWifiPauseReq(null);
       }
       return next;
     });
-  }, [clearTransientInputs]);
+  }, [clearTransientInputs, showWifiNotice]);
   useEffect(() => {
     const onHostTogglePause = () => togglePause();
     window.addEventListener("kinesis:toggle-pause", onHostTogglePause);
     return () => window.removeEventListener("kinesis:toggle-pause", onHostTogglePause);
   }, [togglePause]);
   useEffect(() => {
-    const onRemotePause = (e) => setPaused(Boolean(e.detail));
-    window.addEventListener("kinesis:remote-pause", onRemotePause);
-    return () => window.removeEventListener("kinesis:remote-pause", onRemotePause);
-  }, []);
-  useEffect(() => {
-    const role = window.KinesisNetwork?.role;
-    if (role === "host" || role === "joiner") {
-      window.AndroidBridge?.sendNetworkPacket?.(JSON.stringify({ t: "pause", paused }));
-    }
-  }, [paused]);
-  useEffect(() => {
     const unsubLobby = networkSession.subscribeLobby((snap) => {
       setWifiRole(snap.role);
+      if (snap.role === "joiner" && snap.matchActive) {
+        setArenaTheme(snap.config.arenaTheme);
+        setTimeOfDay(snap.config.timeOfDay);
+        setWeather(snap.config.weather);
+      }
+    });
+    const unsubHostSnapPause = networkSession.onHostSnapshot((snap) => {
+      if (modeRef.current !== "wifi" || networkSession.getRole() !== "joiner") return;
+      if (typeof snap.paused === "boolean") {
+        const nextPaused = snap.paused;
+        setPaused((prev) => {
+          if (prev === nextPaused) return prev;
+          if (nextPaused) clearTransientInputs();
+          return nextPaused;
+        });
+      }
     });
     const unsubEvents = networkSession.subscribeEvents((ev) => {
       if (modeRef.current !== "wifi") return;
-      if (ev.kind === "pause" && networkSession.getRole() === "joiner") {
+      const roleNow = networkSession.getRole();
+      if (ev.kind === "pause_req" && roleNow === "host") {
+        const peerId = String(ev.data?.peerId ?? "");
+        const slot = Number(ev.data?.slot ?? 1);
+        const name = String(ev.data?.name ?? `Player ${slot + 1}`);
+        const wantPause = Boolean(ev.data?.wantPause);
+        if (peerId) {
+          setWifiPauseReq({ peerId, slot, name, wantPause });
+        }
+      } else if (ev.kind === "pause_res" && roleNow === "joiner") {
+        const accepted = Boolean(ev.data?.accepted);
+        const hostPaused = Boolean(ev.data?.paused);
+        if (accepted) {
+          if (hostPaused) clearTransientInputs();
+          setPaused(hostPaused);
+          setWifiNotice(null);
+        } else {
+          showWifiNotice("Host declined pause request");
+        }
+      } else if (ev.kind === "pause" && roleNow === "joiner") {
         clearTransientInputs();
         setPaused(true);
-      } else if (ev.kind === "resume" && networkSession.getRole() === "joiner") {
+        setWifiNotice(null);
+      } else if (ev.kind === "resume" && roleNow === "joiner") {
         setPaused(false);
-      } else if ((ev.kind === "restart" || ev.kind === "rematch") && networkSession.getRole() === "joiner") {
+        setWifiNotice(null);
+      } else if ((ev.kind === "restart" || ev.kind === "rematch") && roleNow === "joiner") {
         clearTransientInputs();
         setPaused(false);
+        setWifiNotice(null);
         setDodgeCommand(null);
         setRideMode("none");
         setActiveAttackHighlight(null);
@@ -461,6 +508,8 @@ function App() {
       setWeather(lobbySnap.config.weather);
       clearTransientInputs();
       setWifiConfig(detail);
+      setWifiPauseReq(null);
+      setWifiNotice(null);
       setMode("wifi");
       setWifiLobbyOpen(false);
       setSetupModalMode(null);
@@ -474,6 +523,8 @@ function App() {
     const onMatchEnd = () => {
       lastNetEndAtRef.current = performance.now();
       clearTransientInputs();
+      setWifiPauseReq(null);
+      setWifiNotice(null);
       setPaused(false);
       setRideMode("none");
       setActiveAttackHighlight(null);
@@ -488,11 +539,12 @@ function App() {
     window.addEventListener("kinesis:match-end", onMatchEnd);
     return () => {
       unsubLobby();
+      unsubHostSnapPause();
       unsubEvents();
       window.removeEventListener("kinesis:match-start", onMatchStart);
       window.removeEventListener("kinesis:match-end", onMatchEnd);
     };
-  }, [clearTransientInputs]);
+  }, [clearTransientInputs, showWifiNotice]);
   const highlightAttack = useCallback((type) => {
     const el = elementRef.current;
     if (rideModeRef.current === "normal" && (el === "earth" && (type === "leg1" || type === "leg2") || (el === "fire" || el === "water") && type === "leg2")) {
@@ -514,6 +566,9 @@ function App() {
       }
       if (rHoldTimerRef.current !== null) {
         window.clearTimeout(rHoldTimerRef.current);
+      }
+      if (wifiNoticeTimerRef.current !== null) {
+        window.clearTimeout(wifiNoticeTimerRef.current);
       }
     };
   }, []);
@@ -786,8 +841,10 @@ function App() {
     setJumpTrigger((j) => j + 1);
   }, []);
   const handleReset = useCallback(() => {
+    if (modeRef.current === "wifi" && networkSession.getRole() === "joiner") return;
     clearTransientInputs();
     setPaused(false);
+    setWifiPauseReq(null);
     setDodgeCommand(null);
     setRideMode("none");
     setActiveAttackHighlight(null);
@@ -1321,6 +1378,59 @@ function App() {
         className: "fixed z-40 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-[#991b1b] border border-[#fca5a5]/40 text-[11px] font-medium text-white shadow-lg",
         style: { top: "calc(max(8px, env(safe-area-inset-top)) + 44px)" },
         children: downloadError
+      }
+    ),
+    isPlaying && mode === "wifi" && wifiRole === "host" && wifiPauseReq && /* @__PURE__ */ jsxs(
+      "div",
+      {
+        role: "dialog",
+        "aria-label": "Pause Request",
+        className: "fixed z-40 left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[#181c23]/95 border border-[#ffd166]/60 text-xs text-[#f3f1ed] shadow-2xl",
+        style: { top: "calc(max(8px, env(safe-area-inset-top)) + 44px)" },
+        children: [
+          /* @__PURE__ */ jsxs("span", { className: "font-semibold whitespace-nowrap", children: [
+            wifiPauseReq.name,
+            " requested ",
+            wifiPauseReq.wantPause ? "pause" : "resume"
+          ] }),
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              type: "button",
+              onClick: () => {
+                const req = wifiPauseReq;
+                setWifiPauseReq(null);
+                if (req.wantPause) clearTransientInputs();
+                setPaused(req.wantPause);
+                networkSession.respondToJoinerPause(req.peerId, true, req.wantPause);
+              },
+              className: "px-2.5 py-1 rounded-md bg-[#ffd166] text-[#14171d] text-[11px] font-bold hover:bg-[#ffe08a] transition-colors",
+              children: "Allow"
+            }
+          ),
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              type: "button",
+              onClick: () => {
+                const req = wifiPauseReq;
+                setWifiPauseReq(null);
+                networkSession.respondToJoinerPause(req.peerId, false, paused);
+              },
+              className: "px-2.5 py-1 rounded-md bg-white/10 text-white/85 text-[11px] font-semibold hover:bg-white/20 transition-colors",
+              children: "Deny"
+            }
+          )
+        ]
+      }
+    ),
+    isPlaying && mode === "wifi" && wifiNotice && /* @__PURE__ */ jsx(
+      "div",
+      {
+        role: "status",
+        className: "fixed z-40 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-lg bg-[#181c23]/95 border border-[#38bdf8]/50 text-[11px] font-medium text-[#bae6fd] shadow-lg pointer-events-none",
+        style: { top: "calc(max(8px, env(safe-area-inset-top)) + 44px)" },
+        children: wifiNotice
       }
     ),
     isPlaying && isCombatMode && !isMultiplayer && /* @__PURE__ */ jsxs(

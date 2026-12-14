@@ -173,7 +173,7 @@ const PauseSettingsModal = ({
           className: "w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#ffd166] text-[#14171d] text-xs font-extrabold hover:bg-[#ffe08a] transition-colors",
           children: [
             /* @__PURE__ */ jsx(Play, { className: "w-3.5 h-3.5 fill-current" }),
-            /* @__PURE__ */ jsx("span", { children: "Resume Match" })
+            /* @__PURE__ */ jsx("span", { children: isWifi && !wifiIsHost ? "Request Resume (Host)" : "Resume Match" })
           ]
         }
       ),
