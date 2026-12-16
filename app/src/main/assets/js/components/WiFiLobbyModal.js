@@ -160,7 +160,7 @@ const WiFiLobbyModal = ({
       )
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 studio-scroll", children: [
-      !hasBridge && /* @__PURE__ */ jsx("div", { className: "rounded-xl bg-[#991b1b]/35 border border-[#fca5a5]/40 px-3.5 py-2.5 text-xs text-[#fecaca]", children: "Available in the Android app (window.AndroidBridge not detected in this browser)." }),
+      !hasBridge && /* @__PURE__ */ jsx("div", { className: "rounded-xl bg-[#991b1b]/35 border border-[#fca5a5]/40 px-3.5 py-2.5 text-xs text-[#fecaca]", children: "Coming soon (window.AndroidBridge not detected in this browser)." }),
       snap.role === "offline_solo" && /* @__PURE__ */ jsxs("div", { className: "grid sm:grid-cols-2 gap-3.5", children: [
         /* @__PURE__ */ jsxs("div", { className: "rounded-xl bg-black/35 border border-white/12 p-4 flex flex-col justify-between space-y-4", children: [
           /* @__PURE__ */ jsxs("div", { className: "space-y-1.5", children: [
@@ -193,7 +193,7 @@ const WiFiLobbyModal = ({
               disabled: !hasBridge,
               onClick: handleHostClick,
               className: "w-full py-2.5 px-4 rounded-xl bg-[#34d399] text-[#0c192c] text-xs font-extrabold hover:bg-[#6ee7b7] disabled:opacity-45 transition-colors",
-              children: hasBridge ? "Host WiFi Room" : "Available in the Android app"
+              children: hasBridge ? "Host WiFi Room" : "Coming soon"
             }
           )
         ] }),
@@ -240,7 +240,7 @@ const WiFiLobbyModal = ({
                   type: "submit",
                   disabled: !hasBridge || !joinAddress.trim(),
                   className: "w-full py-2.5 px-4 rounded-xl bg-[#38bdf8] text-[#0c192c] text-xs font-extrabold hover:bg-[#7dd3fc] disabled:opacity-45 transition-colors",
-                  children: hasBridge ? "Connect to Host" : "Available in the Android app"
+                  children: hasBridge ? "Connect to Host" : "Coming soon"
                 }
               )
             ]

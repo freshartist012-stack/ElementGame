@@ -198,7 +198,7 @@ function App() {
   const [wifiNotice, setWifiNotice] = useState(null);
   const wifiNoticeTimerRef = useRef(null);
   const [setupModalMode, setSetupModalMode] = useState(null);
-  const hasAndroidBridge = typeof window !== "undefined" && Boolean(window.AndroidBridge);
+  const hasAndroidBridge = false; // WIFI_COMING_SOON
   const [showSharedTouchPads, setShowSharedTouchPads] = useState(() => {
     try {
       return Boolean(window.matchMedia?.("(pointer: coarse)").matches);

@@ -222,7 +222,7 @@ const MainMenu = ({
           /* @__PURE__ */ jsx("div", { className: "grid grid-cols-2 sm:grid-cols-3 gap-2", children: MODES.map((m) => {
             const selected = mode === m.id;
             const isWifiDisabled = m.id === "wifi" && !hasAndroidBridge;
-            const subtitleText = isWifiDisabled ? "Available in the Android app" : m.subtitle;
+            const subtitleText = isWifiDisabled ? "Coming soon" : m.subtitle;
             return /* @__PURE__ */ jsxs(
               "button",
               {
@@ -413,7 +413,7 @@ const MainMenu = ({
               mode === "wifi" && /* @__PURE__ */ jsxs("div", { className: "flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#34d399]/[0.08] border border-[#34d399]/30 px-3 py-2.5", children: [
                 /* @__PURE__ */ jsxs("div", { className: "space-y-0.5", children: [
                   /* @__PURE__ */ jsx("div", { className: "text-xs font-bold text-[#f3f1ed]", children: "WiFi Multiplayer (1 Player per Phone)" }),
-                  /* @__PURE__ */ jsx("div", { className: "text-[11px] text-white/60", children: hasAndroidBridge ? "Host a room or join another phone over hotspot or WiFi." : "Available in the Android app" })
+                  /* @__PURE__ */ jsx("div", { className: "text-[11px] text-white/60", children: hasAndroidBridge ? "Host a room or join another phone over hotspot or WiFi." : "Coming soon" })
                 ] }),
                 /* @__PURE__ */ jsxs(
                   "button",
@@ -424,7 +424,7 @@ const MainMenu = ({
                     className: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#34d399] text-[#0c192c] text-xs font-extrabold hover:bg-[#6ee7b7] disabled:opacity-45 transition-colors whitespace-nowrap",
                     children: [
                       /* @__PURE__ */ jsx(Wifi, { className: "w-3.5 h-3.5" }),
-                      /* @__PURE__ */ jsx("span", { children: hasAndroidBridge ? "Host / Join WiFi" : "Available in the Android app" })
+                      /* @__PURE__ */ jsx("span", { children: hasAndroidBridge ? "Host / Join WiFi" : "Coming soon" })
                     ]
                   }
                 )

@@ -193,11 +193,11 @@ const BattleSetupModal = ({
             type: "button",
             disabled: !hasAndroidBridge,
             onClick: onSwitchToWifi,
-            title: hasAndroidBridge ? "Switch to WiFi Multiplayer" : "Available in the Android app",
+            title: hasAndroidBridge ? "Switch to WiFi Multiplayer" : "Coming soon",
             className: `inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${hasAndroidBridge ? "bg-[#34d399]/15 border-[#34d399]/45 text-[#6ee7b7] hover:bg-[#34d399]/25" : "bg-white/[0.04] border-white/10 text-white/40 cursor-not-allowed"}`,
             children: [
               /* @__PURE__ */ jsx(Wifi, { className: "w-3 h-3" }),
-              /* @__PURE__ */ jsx("span", { children: hasAndroidBridge ? "WiFi Multiplayer" : "WiFi (Available in the Android app)" })
+              /* @__PURE__ */ jsx("span", { children: hasAndroidBridge ? "WiFi Multiplayer" : "WiFi (Coming soon)" })
             ]
           }
         ),
