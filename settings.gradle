@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "KinesisArena"
+rootProject.name = 'ElemansX'
 include(":app")

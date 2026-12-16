@@ -1,4 +1,4 @@
-# Kinesis Arena — Android Project (`com.rio.elementgame`)
+# ElemansX — Android Project (`com.rio.elementgame`)
 
 Offline 3D elemental combat game running inside an Android `WebView` using unminified ES modules, CSS, and procedural Three.js visuals.
 
