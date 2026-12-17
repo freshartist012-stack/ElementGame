@@ -44,7 +44,8 @@ jobs:
       - name: Make Play Store icon
         run: |
           mkdir -p playicon
-          convert app/src/main/res/drawable-nodpi/ic_launcher_art.png -resize 512x512 PNG32:playicon/icon-512.png
+          pip install pillow
+          python3 -c "from PIL import Image; im = Image.open('app/src/main/res/drawable-nodpi/ic_launcher_art.png').convert('RGBA'); im.resize((512, 512), Image.LANCZOS).save('playicon/icon-512.png')"
           ls -l playicon
       - name: Upload Play Store icon
         uses: actions/upload-artifact@v4
