@@ -3517,7 +3517,8 @@ const Viewport3D = ({
         if (isTrapCasterPose) {
           f.heading = desiredAim;
         } else {
-          f.heading += shortestAngleDiff(f.heading, desiredAim) * (1 - Math.exp(-16 * dt));
+          const meleeTurnRate = f.meleeKind === null ? 18 : activeMeleeProgForAim < 0.22 ? 22 : activeMeleeProgForAim < 0.42 ? 8.5 : 12;
+          f.heading += shortestAngleDiff(f.heading, desiredAim) * (1 - Math.exp(-meleeTurnRate * dt));
         }
       }
       if (wantsDodgeDir !== 0 && !incapacitated && !f.dodgeActive && f.dodgeCooldown <= 0) {
@@ -3872,16 +3873,16 @@ const Viewport3D = ({
         }
         if (f.meleeKind) {
           f.meleeElapsed += dt;
-          const chainFrac = f.meleeHitDone ? 0.5 : 0.6;
+          const chainFrac = f.meleeHitDone ? 0.46 : 0.56;
           if (f.bufferedMelee && f.meleeElapsed >= f.meleeDuration * chainFrac) {
             const switchedLimb = f.bufferedMelee !== f.lastMeleeKind;
             const nextStep = (f.meleeComboStep + 1) % 4;
-            beginMeleeStep(f.bufferedMelee, nextStep, 0.07, switchedLimb || nextStep === 0);
+            beginMeleeStep(f.bufferedMelee, nextStep, switchedLimb ? 0.09 : 0.11, switchedLimb || nextStep === 0);
           } else if (f.meleeElapsed >= f.meleeDuration) {
             if (f.bufferedMelee) {
               const switchedLimb = f.bufferedMelee !== f.lastMeleeKind;
               const nextStep = (f.meleeComboStep + 1) % 4;
-              beginMeleeStep(f.bufferedMelee, nextStep, 0.07, switchedLimb || nextStep === 0);
+              beginMeleeStep(f.bufferedMelee, nextStep, switchedLimb ? 0.08 : 0.1, switchedLimb || nextStep === 0);
             } else {
               f.meleeKind = null;
               f.meleeLimbPrimed = false;
@@ -4657,14 +4658,22 @@ const Viewport3D = ({
             const pDx = opponentPos.x - f.pos.x;
             const pDz = opponentPos.z - f.pos.z;
             const pDist = Math.hypot(pDx, pDz);
-            const pocketDist = f.meleeKind === "kick" ? 1.05 : 0.86;
-            if (pDist <= 0.78 && pDist > 0.02) {
+            const pocketDist = (f.meleeKind === "kick" ? 1.16 : 0.96) * meta.reachMul;
+            const minSep = 0.78;
+            if (pDist < minSep && pDist > 0.02 && Math.abs(curCharAlt - opponentAirY) < 1.35) {
+              const sepPush = (minSep - pDist) * Math.min(1, dt * 11);
+              f.pos.x -= pDx / pDist * sepPush;
+              f.pos.z -= pDz / pDist * sepPush;
+              const fwdDot = (pDx * Math.sin(f.heading) + pDz * Math.cos(f.heading)) / pDist;
+              if (fwdDot > 0.2 && speedMs > 0) speedMs = 0;
+            } else if (pDist <= pocketDist && pDist > 0.02) {
               const fwdDot = (pDx * Math.sin(f.heading) + pDz * Math.cos(f.heading)) / pDist;
               if (fwdDot > 0.35 && speedMs > 0) {
-                speedMs = 0;
+                speedMs = Math.min(speedMs, (pDist - minSep) * 2.2);
+                if (speedMs < 0) speedMs = 0;
               }
-            } else if (mProg >= 0.05 && mProg <= 0.38 && pDist > pocketDist && pDist < 2.95 && Math.abs(curCharAlt - opponentAirY) < 1.35) {
-              speedMs += meta.stepInSpeed * Math.min(1, (pDist - pocketDist) / 0.52);
+            } else if (mProg >= 0.04 && mProg <= 0.32 && pDist > pocketDist && pDist < 3.1 && Math.abs(curCharAlt - opponentAirY) < 1.35) {
+              speedMs += meta.stepInSpeed * Math.min(1, (pDist - pocketDist) / 0.48);
             }
           }
         }
@@ -4942,7 +4951,7 @@ const Viewport3D = ({
       const meleeProgNow = f.meleeKind ? Math.min(1, f.meleeElapsed / Math.max(0.05, f.meleeDuration)) : 0;
       const isCrispCombat = f.meleeKind !== null || f.combat.reaction !== "none" || f.dodgeActive || f.flipActive;
       const isAerialFree = !isCrispCombat && (airFactor > 0.18 || isSpecialFlight && (el === "fire" || el === "air") && f.rockRideBlend > 0.45);
-      const jointFreq = f.dodgeActive ? 23 : f.flipActive ? 22 : f.combat.reaction !== "none" ? f.combat.reaction === "hitstun" ? 28 : 19 : isTrappedVictim ? trapOut && trapOut.victimBreakPulse > 0.02 ? 24 : 16 : isTrapCasterPose ? 19 : f.meleeKind ? meleeProgNow < 0.52 ? 25 : 20 : f.superheroLandTimer > 0 || f.landAnimTimer > 0 ? 25 : f.specialPoseTimer > 0 || f.earthRiseAnimTimer > 0 ? 23 : f.activeAttack ? 22 : f.fallDiveBlend > 0.25 ? 16 : isAerialFree ? 13.2 : 14.5;
+      const jointFreq = f.dodgeActive ? 23 : f.flipActive ? 22 : f.combat.reaction !== "none" ? f.combat.reaction === "hitstun" ? f.combat.reactionAge < 0.08 ? 34 : f.combat.reactionAge < 0.2 ? 26 : 20 : 19 : isTrappedVictim ? trapOut && trapOut.victimBreakPulse > 0.02 ? 24 : 16 : isTrapCasterPose ? 19 : f.meleeKind ? meleeProgNow < 0.14 ? 23 : meleeProgNow < 0.38 ? f.meleeKind === "punch" ? 28 : 26 : meleeProgNow < 0.58 ? 22 : 18 : f.superheroLandTimer > 0 || f.landAnimTimer > 0 ? 25 : f.specialPoseTimer > 0 || f.earthRiseAnimTimer > 0 ? 23 : f.activeAttack ? 22 : f.fallDiveBlend > 0.25 ? 16 : isAerialFree ? 13.2 : 14.5;
       if (flipPitchDeg !== null) {
         f.targetAngles.pelvisPitch = flipPitchDeg;
         f.jointVelocities.pelvisPitch = 0;
@@ -5160,6 +5169,19 @@ const Viewport3D = ({
               if (mHit.hitWall) {
                 f.pos.x -= Math.sin(f.heading) * 0.08;
                 f.pos.z -= Math.cos(f.heading) * 0.08;
+              } else if (mHit.hit && !oSlot.sim.combat.ko) {
+                const isHookL = meta.impactStyle === "hook_left";
+                const isHookR = meta.impactStyle === "hook_right";
+                const heavyMul = mHit.launch ? 1.45 : mHit.counterHit ? 1.25 : f.meleeComboStep >= 2 ? 1 : 0.6;
+                if (isHookL || isHookR) {
+                  oSlot.sim.heading += (isHookL ? 0.24 : -0.24) * heavyMul;
+                } else {
+                  const faceAttacker = Math.atan2(f.pos.x - oSlot.sim.pos.x, f.pos.z - oSlot.sim.pos.z);
+                  oSlot.sim.heading += shortestAngleDiff(oSlot.sim.heading, faceAttacker) * 0.28;
+                }
+                if ((mHit.launch || mHit.counterHit || f.meleeComboStep >= 2) && oAir <= groundFloorY + 0.22) {
+                  combatVfx.spawnSteamCloud(oSlot.sim.pos.x, groundFloorY + 0.08, oSlot.sim.pos.z, mHit.launch ? 3 : 2, mHit.launch ? 0.62 : 0.42);
+                }
               }
               if (mHit.hitStop > 0) hitStopTimer = Math.max(hitStopTimer, mHit.hitStop);
               if (mHit.cameraShake > 0) cameraShake = Math.max(cameraShake, mHit.cameraShake);

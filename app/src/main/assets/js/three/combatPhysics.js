@@ -655,7 +655,7 @@ function stepFighterBodyPhysics(state, pos, airHeightRef, solidWalls, vfx, dt, g
       vfx.spawnSteamCloud(pos.x, groundFloorY + 0.16, pos.z, 2, 0.45);
     }
   }
-  const horizDrag = airHeightRef.airY - groundFloorY > 0.08 ? 2.2 : state.reaction === "knockdown" ? state.ko ? state.reactionAge < 0.45 ? 4.6 : 11.5 : 4.1 : state.reaction === "getup" ? 7.8 : 11.2;
+  const horizDrag = airHeightRef.airY - groundFloorY > 0.08 ? 2.2 : state.reaction === "knockdown" ? state.ko ? state.reactionAge < 0.45 ? 4.6 : 11.5 : 4.1 : state.reaction === "getup" ? 7.8 : state.reaction === "hitstun" ? THREE.MathUtils.clamp(13.2 - horizSpeed * 0.72, 7.6, 13.2) : 11.2;
   state.vel.x = THREE.MathUtils.damp(state.vel.x, 0, horizDrag, dt);
   state.vel.z = THREE.MathUtils.damp(state.vel.z, 0, horizDrag, dt);
   if (state.wasLaunched || state.reaction === "launched") {
@@ -1385,8 +1385,8 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
   if (defenderState.reaction === "knockdown" || defenderState.reaction === "getup") {
     return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
   }
-  const defFootY = defenderAirY + 0.22;
-  const defHeadY = defenderAirY + 1.68;
+  const defFootY = defenderAirY + 0.18;
+  const defHeadY = defenderAirY + 1.69;
   const clampY = Math.max(defFootY, Math.min(defHeadY, limbCurPos.y));
   const targetPt = _segClosest.set(defenderPos.x, clampY, defenderPos.z);
   _segAB.subVectors(limbCurPos, limbPrevPos);
@@ -1399,19 +1399,25 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
   const limbX = limbPrevPos.x + _segAB.x * tSeg;
   const limbY = limbPrevPos.y + _segAB.y * tSeg;
   const limbZ = limbPrevPos.z + _segAB.z * tSeg;
+  const estRelY = Math.max(0.18, Math.min(1.69, limbY - defenderAirY));
+  const zoneRadius = estRelY >= 1.38 ? 0.165 : estRelY >= 0.96 ? 0.235 : estRelY >= 0.55 ? 0.2 : 0.15;
   const ldx = defenderPos.x - limbX;
   const ldy = clampY - limbY;
   const ldz = defenderPos.z - limbZ;
-  const limbDist = Math.hypot(ldx, ldy * 0.65, ldz);
+  const limbHorizDist = Math.hypot(ldx, ldz);
+  const limbDist = Math.hypot(ldx, ldy * 0.72, ldz);
+  const limbHitThresh = zoneRadius + (kind === "kick" ? 0.24 : 0.2) * reachMul;
   const bdx = defenderPos.x - attackerPos.x;
   const bdz = defenderPos.z - attackerPos.z;
   const bodyDist = Math.hypot(bdx, bdz);
   const bodyDy = Math.abs(defenderAirY - attackerAirY);
   const forwardDot = bodyDist > 0.05 ? bdx / bodyDist * fwdX + bdz / bodyDist * fwdZ : 1;
-  const maxPocket = (kind === "kick" ? 1.56 : 1.34) * reachMul;
-  const pocketHit = bodyDist <= maxPocket && bodyDy <= 1.35 && forwardDot >= 0.35;
+  const limbFwdExt = (limbCurPos.x - attackerPos.x) * fwdX + (limbCurPos.z - attackerPos.z) * fwdZ;
+  const minFwdExt = kind === "kick" ? 0.34 : 0.26;
+  const maxPocket = (kind === "kick" ? 1.28 : 1.08) * reachMul;
+  const pocketHit = bodyDist <= maxPocket && bodyDy <= 1.15 && forwardDot >= 0.48 && limbFwdExt >= minFwdExt && limbHorizDist <= 0.62 * reachMul;
   if (defenderState.invulnAge > 0) {
-    if (bodyDist <= maxPocket + 0.48 && bodyDy <= 1.35 && forwardDot >= 0.2) {
+    if (bodyDist <= maxPocket + 0.42 && bodyDy <= 1.25 && forwardDot >= 0.22) {
       return {
         hit: false,
         hitWall: false,
@@ -1427,8 +1433,8 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
     }
     return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
   }
-  if (limbDist > 0.62 * reachMul && !pocketHit) {
-    if ((comboStep >= 1 || kind === "kick") && limbDist <= 0.88 * reachMul && bodyDy <= 1.2 && seededRandom() < 0.28) {
+  if (limbDist > limbHitThresh && !pocketHit) {
+    if ((comboStep >= 1 || kind === "kick") && limbDist <= limbHitThresh + 0.28 && bodyDy <= 1.15 && seededRandom() < 0.26) {
       return {
         hit: false,
         hitWall: false,
@@ -1444,18 +1450,24 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
     }
     return { hit: false, hitWall: false, hitStop: 0, cameraShake: 0, closeCall: null };
   }
-  const contactX = THREE.MathUtils.lerp(limbX, defenderPos.x, 0.35);
-  const contactY = Math.max(defenderAirY + 0.38, Math.min(defenderAirY + 1.64, limbY));
-  const contactZ = THREE.MathUtils.lerp(limbZ, defenderPos.z, 0.35);
+  const surfDx = limbX - defenderPos.x;
+  const surfDz = limbZ - defenderPos.z;
+  const surfLen = Math.hypot(surfDx, surfDz);
+  const surfNx = surfLen > 0.02 ? surfDx / surfLen : -fwdX;
+  const surfNz = surfLen > 0.02 ? surfDz / surfLen : -fwdZ;
+  const contactX = defenderPos.x + surfNx * zoneRadius;
+  const contactY = Math.max(defenderAirY + 0.28, Math.min(defenderAirY + 1.66, estRelY + defenderAirY));
+  const contactZ = defenderPos.z + surfNz * zoneRadius;
   const defFwdX = Math.sin(defenderHeading);
   const defFwdZ = Math.cos(defenderHeading);
   const defLeftX = Math.cos(defenderHeading);
   const defLeftZ = -Math.sin(defenderHeading);
-  const relOffX = limbX - defenderPos.x;
-  const relOffZ = limbZ - defenderPos.z;
-  const hitLocalX = THREE.MathUtils.clamp((relOffX * defLeftX + relOffZ * defLeftZ) * 2.2, -1, 1);
-  const hitLocalZ = THREE.MathUtils.clamp((relOffX * defFwdX + relOffZ * defFwdZ) * 2.2, -1, 1);
-  const hitRelY = Math.max(0.25, Math.min(1.7, limbY - defenderAirY));
+  const relOffX = contactX - defenderPos.x;
+  const relOffZ = contactZ - defenderPos.z;
+  const invZoneR = 1 / Math.max(0.14, zoneRadius);
+  const hitLocalX = THREE.MathUtils.clamp((relOffX * defLeftX + relOffZ * defLeftZ) * invZoneR, -1, 1);
+  const hitLocalZ = THREE.MathUtils.clamp((relOffX * defFwdX + relOffZ * defFwdZ) * invZoneR, -1, 1);
+  const hitRelY = Math.max(0.22, Math.min(1.7, contactY - defenderAirY));
   const isFinisher = comboStep >= 3 || comboStep >= 2 && impactStyle === "uppercut";
   const isHeavyStep = comboStep === 2 && !isFinisher;
   const isCounterHit = defenderWindingUp && !defenderState.ko;
@@ -1464,9 +1476,24 @@ function resolveMeleeComboStrike(attackerPos, attackerAirY, attackerHeading, att
   defenderState.hp = Math.max(0, defenderState.hp - dmg);
   defenderState.ko = defenderState.hp <= 0;
   attackerState.energy = Math.min(attackerState.maxEnergy, attackerState.energy + (isCounterHit ? 8 : 5));
-  const kx = bodyDist > 0.05 ? bdx / bodyDist : fwdX;
-  const kz = bodyDist > 0.05 ? bdz / bodyDist : fwdZ;
-  let kb = isFinisher ? impactStyle === "uppercut" ? 6.4 : 11.4 : isHeavyStep ? kind === "kick" ? 6.4 : 5.4 : comboStep === 1 ? kind === "kick" ? 5.2 : 4.2 : kind === "kick" ? 4.2 : 2.8;
+  const baseKx = bodyDist > 0.05 ? bdx / bodyDist : fwdX;
+  const baseKz = bodyDist > 0.05 ? bdz / bodyDist : fwdZ;
+  const segH = Math.hypot(_segAB.x, _segAB.z);
+  let kx = baseKx;
+  let kz = baseKz;
+  if (segH > 0.015) {
+    const lvX = _segAB.x / segH;
+    const lvZ = _segAB.z / segH;
+    const sideMix = impactStyle === "hook_left" || impactStyle === "hook_right" ? 0.36 : 0.14;
+    const mx = baseKx * (1 - sideMix) + lvX * sideMix;
+    const mz = baseKz * (1 - sideMix) + lvZ * sideMix;
+    const mLen = Math.hypot(mx, mz);
+    if (mLen > 0.05) {
+      kx = mx / mLen;
+      kz = mz / mLen;
+    }
+  }
+  let kb = isFinisher ? impactStyle === "uppercut" ? 6.6 : 11.8 : isHeavyStep ? kind === "kick" ? 6.8 : 5.6 : comboStep === 1 ? kind === "kick" ? 5.2 : 4.3 : kind === "kick" ? 4 : 2.7;
   if (isCounterHit) kb *= 1.32;
   defenderState.vel.x = kx * kb;
   defenderState.vel.z = kz * kb;

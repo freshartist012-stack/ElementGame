@@ -228,10 +228,7 @@ const POST_FRAG = (
       }
     }
 
-    gl_FragColor = vec4(accum, baseSample.a);
-
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
+    gl_FragColor = vec4(accum, 1.0);
   }
 `
 );
@@ -274,7 +271,7 @@ class PostEffectsController {
       fragmentShader: POST_FRAG,
       depthTest: false,
       depthWrite: false,
-      toneMapped: true
+      toneMapped: false
     });
     this.quadMesh = new THREE.Mesh(this.quadGeo, this.postMat);
     this.quadMesh.frustumCulled = false;
@@ -294,14 +291,18 @@ class PostEffectsController {
       this.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
       this.depthTexture.minFilter = THREE.NearestFilter;
       this.depthTexture.magFilter = THREE.NearestFilter;
-      const canHalfFloat = renderer.capabilities.isWebGL2 && (renderer.extensions.has("EXT_color_buffer_float") || renderer.extensions.has("EXT_color_buffer_half_float"));
-      this.renderTarget = new THREE.WebGLRenderTarget(w, h, {
-        type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      const rt = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.UnsignedByteType,
+        format: THREE.RGBAFormat,
+        internalFormat: "RGBA8",
+        colorSpace: renderer.outputColorSpace,
         minFilter: THREE.LinearFilter,
         magFilter: THREE.LinearFilter,
         depthBuffer: true,
         depthTexture: this.depthTexture
       });
+      rt.isXRRenderTarget = true;
+      this.renderTarget = rt;
       this.rtWidth = w;
       this.rtHeight = h;
     }

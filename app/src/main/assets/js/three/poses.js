@@ -4439,141 +4439,198 @@ const _reactBuf = { ...NEUTRAL_POSE };
 function applyCombatReactionPose(reaction, progress, time, out, impactStyle = "jab_head", hitLocalX = 0, hitRelY = 1.35, hitLocalZ = 1, isKo = false, isLowHpKipUp = false) {
   const t = clamp01(progress);
   if (reaction === "hitstun") {
-    const recoil = Math.sin(Math.pow(t, 0.36) * Math.PI);
+    const whipSnap = Math.sin(Math.pow(clamp01(t / 0.56), 0.28) * Math.PI * 0.5) * (1 - smoothstep(0.18, 0.72, t));
+    const bodyFollow = smoothstep(0, 0.16, t) * (1 - smoothstep(0.42, 0.98, t));
+    const guardRecover = smoothstep(0.46, 0.92, t) * (1 - smoothstep(0.92, 1, t));
+    const recoil = Math.max(whipSnap * 0.65, bodyFollow);
     const fromBehind = hitLocalZ < -0.25;
     const sidePush = Math.abs(hitLocalX) > 0.12 ? hitLocalX > 0 ? -1 : 1 : 0;
-    if (hitRelY < 0.72) {
+    if (hitRelY < 0.78) {
       const hitLeftLeg = hitLocalX >= 0;
       const buckleSide = hitLeftLeg ? -1 : 1;
-      out.neckPitch = lerp(out.neckPitch, 16, recoil);
-      out.spinePitch = lerp(out.spinePitch, 26, recoil);
-      out.spineRoll = lerp(out.spineRoll, buckleSide * 16, recoil);
-      out.pelvisPitch = lerp(out.pelvisPitch, 16, recoil);
-      out.pelvisRoll = lerp(out.pelvisRoll, buckleSide * 18, recoil);
+      out.neckPitch = lerp(out.neckPitch, 18, bodyFollow);
+      out.neckYaw = lerp(out.neckYaw, buckleSide * 18, whipSnap);
+      out.spinePitch = lerp(out.spinePitch, 28, bodyFollow);
+      out.spineYaw = lerp(out.spineYaw, buckleSide * 16, bodyFollow);
+      out.spineRoll = lerp(out.spineRoll, buckleSide * 18, bodyFollow);
+      out.pelvisPitch = lerp(out.pelvisPitch, 18, bodyFollow);
+      out.pelvisRoll = lerp(out.pelvisRoll, buckleSide * 20, bodyFollow);
       if (hitLeftLeg) {
-        out.leftHipPitch = lerp(out.leftHipPitch, 48, recoil);
-        out.leftKnee = lerp(out.leftKnee, 94, recoil);
-        out.rightHipPitch = lerp(out.rightHipPitch, -14, recoil);
-        out.rightKnee = lerp(out.rightKnee, 32, recoil);
+        out.leftHipPitch = lerp(out.leftHipPitch, 52, recoil);
+        out.leftHipRoll = lerp(out.leftHipRoll, -12, bodyFollow);
+        out.leftKnee = lerp(out.leftKnee, 98, recoil);
+        out.leftAnkle = lerp(out.leftAnkle, -16, bodyFollow);
+        out.rightHipPitch = lerp(out.rightHipPitch, -18, bodyFollow);
+        out.rightKnee = lerp(out.rightKnee, 36, bodyFollow);
       } else {
-        out.rightHipPitch = lerp(out.rightHipPitch, 48, recoil);
-        out.rightKnee = lerp(out.rightKnee, 94, recoil);
-        out.leftHipPitch = lerp(out.leftHipPitch, -14, recoil);
-        out.leftKnee = lerp(out.leftKnee, 32, recoil);
+        out.rightHipPitch = lerp(out.rightHipPitch, 52, recoil);
+        out.rightHipRoll = lerp(out.rightHipRoll, -12, bodyFollow);
+        out.rightKnee = lerp(out.rightKnee, 98, recoil);
+        out.rightAnkle = lerp(out.rightAnkle, -16, bodyFollow);
+        out.leftHipPitch = lerp(out.leftHipPitch, -18, bodyFollow);
+        out.leftKnee = lerp(out.leftKnee, 36, bodyFollow);
       }
-      out.leftShoulderRoll = lerp(out.leftShoulderRoll, 42, recoil);
-      out.rightShoulderRoll = lerp(out.rightShoulderRoll, 42, recoil);
-      out.leftElbow = lerp(out.leftElbow, 54, recoil);
-      out.rightElbow = lerp(out.rightElbow, 54, recoil);
+      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 26, bodyFollow);
+      out.leftShoulderRoll = lerp(out.leftShoulderRoll, 48, whipSnap);
+      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 26, bodyFollow);
+      out.rightShoulderRoll = lerp(out.rightShoulderRoll, 48, whipSnap);
+      out.leftElbow = lerp(out.leftElbow, 56, bodyFollow);
+      out.rightElbow = lerp(out.rightElbow, 56, bodyFollow);
       return { knockdownBlend: 0, bounceLift: 0 };
     }
-    if (impactStyle === "gut_kick" || hitRelY < 1.24) {
+    if (impactStyle === "gut_kick" || hitRelY < 1.18) {
       const twistDir = sidePush !== 0 ? sidePush : -1;
-      out.neckPitch = lerp(out.neckPitch, 32, recoil);
-      out.neckYaw = lerp(out.neckYaw, twistDir * 14, recoil);
-      out.spinePitch = lerp(out.spinePitch, fromBehind ? 40 : 48, recoil);
-      out.spineYaw = lerp(out.spineYaw, twistDir * (16 + Math.abs(hitLocalX) * 18), recoil);
-      out.spineRoll = lerp(out.spineRoll, twistDir * (12 + Math.abs(hitLocalX) * 14), recoil);
-      out.pelvisPitch = lerp(out.pelvisPitch, 18, recoil);
-      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 48, recoil);
-      out.leftShoulderRoll = lerp(out.leftShoulderRoll, 10, recoil);
-      out.leftElbow = lerp(out.leftElbow, 118, recoil);
-      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 48, recoil);
-      out.rightShoulderRoll = lerp(out.rightShoulderRoll, 10, recoil);
-      out.rightElbow = lerp(out.rightElbow, 118, recoil);
-      out.leftHipPitch = lerp(out.leftHipPitch, 32, recoil);
-      out.rightHipPitch = lerp(out.rightHipPitch, -18, recoil);
-      out.leftKnee = lerp(out.leftKnee, 66, recoil);
-      out.rightKnee = lerp(out.rightKnee, 54, recoil);
-      out.rightAnkle = lerp(out.rightAnkle, -14, recoil);
+      const flankAmt = Math.min(1, Math.abs(hitLocalX) * 1.1);
+      out.neckPitch = lerp(out.neckPitch, fromBehind ? -22 : 34, whipSnap * 0.8 + bodyFollow * 0.35);
+      out.neckYaw = lerp(out.neckYaw, twistDir * (10 + flankAmt * 18), whipSnap);
+      out.spinePitch = lerp(out.spinePitch, fromBehind ? -26 : 52, bodyFollow);
+      out.spineYaw = lerp(out.spineYaw, twistDir * (14 + flankAmt * 22), bodyFollow);
+      out.spineRoll = lerp(out.spineRoll, twistDir * (10 + flankAmt * 18), bodyFollow);
+      out.pelvisPitch = lerp(out.pelvisPitch, fromBehind ? -12 : 20, bodyFollow);
+      out.pelvisYaw = lerp(out.pelvisYaw, twistDir * (6 + flankAmt * 10), bodyFollow);
+      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 48, bodyFollow);
+      out.leftShoulderRoll = lerp(out.leftShoulderRoll, 12, bodyFollow);
+      out.leftElbow = lerp(out.leftElbow, 122, bodyFollow);
+      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 48, bodyFollow);
+      out.rightShoulderRoll = lerp(out.rightShoulderRoll, 12, bodyFollow);
+      out.rightElbow = lerp(out.rightElbow, 122, bodyFollow);
+      out.leftHipPitch = lerp(out.leftHipPitch, 36, bodyFollow);
+      out.rightHipPitch = lerp(out.rightHipPitch, -20, bodyFollow);
+      out.leftKnee = lerp(out.leftKnee, 70, bodyFollow);
+      out.rightKnee = lerp(out.rightKnee, 52, bodyFollow);
+      out.rightAnkle = lerp(out.rightAnkle, -18, bodyFollow);
+      return { knockdownBlend: 0, bounceLift: 0 };
+    }
+    if (hitRelY < 1.32 && Math.abs(hitLocalX) > 0.32) {
+      const awaySign = sidePush !== 0 ? sidePush : -1;
+      out.neckPitch = lerp(out.neckPitch, 14, whipSnap);
+      out.neckYaw = lerp(out.neckYaw, awaySign * 26, whipSnap);
+      out.spinePitch = lerp(out.spinePitch, fromBehind ? -18 : 22, bodyFollow);
+      out.spineYaw = lerp(out.spineYaw, awaySign * 30, bodyFollow);
+      out.spineRoll = lerp(out.spineRoll, awaySign * 26, bodyFollow);
+      out.pelvisYaw = lerp(out.pelvisYaw, awaySign * 16, bodyFollow);
+      out.pelvisRoll = lerp(out.pelvisRoll, awaySign * 12, bodyFollow);
+      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 32, bodyFollow);
+      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 32, bodyFollow);
+      out.leftShoulderRoll = lerp(out.leftShoulderRoll, awaySign < 0 ? 52 : 20, bodyFollow);
+      out.rightShoulderRoll = lerp(out.rightShoulderRoll, awaySign > 0 ? 52 : 20, bodyFollow);
+      out.leftElbow = lerp(out.leftElbow, 88, bodyFollow);
+      out.rightElbow = lerp(out.rightElbow, 88, bodyFollow);
+      out.leftHipPitch = lerp(out.leftHipPitch, 30, bodyFollow);
+      out.rightHipPitch = lerp(out.rightHipPitch, -18, bodyFollow);
+      out.leftKnee = lerp(out.leftKnee, 58, bodyFollow);
+      out.rightKnee = lerp(out.rightKnee, 48, bodyFollow);
+      out.rightAnkle = lerp(out.rightAnkle, -14, bodyFollow);
       return { knockdownBlend: 0, bounceLift: 0 };
     }
     if (impactStyle === "uppercut") {
-      out.neckPitch = lerp(out.neckPitch, -48, recoil);
-      out.neckYaw = lerp(out.neckYaw, sidePush * 14, recoil);
-      out.spinePitch = lerp(out.spinePitch, -38, recoil);
-      out.spineYaw = lerp(out.spineYaw, sidePush * 12, recoil);
-      out.pelvisPitch = lerp(out.pelvisPitch, -18, recoil);
-      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 34, recoil);
-      out.leftShoulderRoll = lerp(out.leftShoulderRoll, 56, recoil);
-      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 30, recoil);
-      out.rightShoulderRoll = lerp(out.rightShoulderRoll, 56, recoil);
-      out.leftHipPitch = lerp(out.leftHipPitch, 22, recoil);
-      out.rightHipPitch = lerp(out.rightHipPitch, -20, recoil);
-      out.leftKnee = lerp(out.leftKnee, 42, recoil);
-      out.rightKnee = lerp(out.rightKnee, 36, recoil);
-      return { knockdownBlend: 0, bounceLift: recoil * 0.11 };
+      out.neckPitch = lerp(out.neckPitch, -52, whipSnap * 0.9 + bodyFollow * 0.25);
+      out.neckYaw = lerp(out.neckYaw, sidePush * 16, whipSnap);
+      out.spinePitch = lerp(out.spinePitch, -42, bodyFollow);
+      out.spineYaw = lerp(out.spineYaw, sidePush * 14, bodyFollow);
+      out.spineRoll = lerp(out.spineRoll, sidePush * 10, bodyFollow);
+      out.pelvisPitch = lerp(out.pelvisPitch, -20, bodyFollow);
+      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 38, bodyFollow);
+      out.leftShoulderRoll = lerp(out.leftShoulderRoll, 60, whipSnap);
+      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 34, bodyFollow);
+      out.rightShoulderRoll = lerp(out.rightShoulderRoll, 60, whipSnap);
+      out.leftElbow = lerp(out.leftElbow, 46, bodyFollow);
+      out.rightElbow = lerp(out.rightElbow, 46, bodyFollow);
+      out.leftHipPitch = lerp(out.leftHipPitch, 18, bodyFollow);
+      out.rightHipPitch = lerp(out.rightHipPitch, -24, bodyFollow);
+      out.leftKnee = lerp(out.leftKnee, 34, bodyFollow);
+      out.rightKnee = lerp(out.rightKnee, 28, bodyFollow);
+      out.leftAnkle = lerp(out.leftAnkle, -18, bodyFollow);
+      out.rightAnkle = lerp(out.rightAnkle, -22, bodyFollow);
+      return { knockdownBlend: 0, bounceLift: bodyFollow * 0.13 };
     }
     if (impactStyle === "hook_left" || impactStyle === "hook_right" || Math.abs(hitLocalX) > 0.16) {
-      const sign = impactStyle === "hook_left" ? -1 : impactStyle === "hook_right" ? 1 : sidePush;
-      out.neckPitch = lerp(out.neckPitch, fromBehind ? 32 : -22, recoil);
-      out.neckYaw = lerp(out.neckYaw, sign * 34, recoil);
-      out.spinePitch = lerp(out.spinePitch, fromBehind ? 28 : -20, recoil);
-      out.spineYaw = lerp(out.spineYaw, sign * 28, recoil);
-      out.spineRoll = lerp(out.spineRoll, sign * 22, recoil);
-      out.pelvisYaw = lerp(out.pelvisYaw, sign * 16, recoil);
-      out.pelvisRoll = lerp(out.pelvisRoll, sign * 10, recoil);
-      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 28, recoil);
-      out.leftShoulderRoll = lerp(out.leftShoulderRoll, 48, recoil);
-      out.leftElbow = lerp(out.leftElbow, 42, recoil);
-      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 22, recoil);
-      out.rightShoulderRoll = lerp(out.rightShoulderRoll, 48, recoil);
-      out.rightElbow = lerp(out.rightElbow, 42, recoil);
-      out.leftHipPitch = lerp(out.leftHipPitch, 28, recoil);
-      out.rightHipPitch = lerp(out.rightHipPitch, -24, recoil);
-      out.leftKnee = lerp(out.leftKnee, 52, recoil);
-      out.rightKnee = lerp(out.rightKnee, 44, recoil);
-      out.rightAnkle = lerp(out.rightAnkle, -16, recoil);
+      const sign = impactStyle === "hook_left" ? 1 : impactStyle === "hook_right" ? -1 : sidePush;
+      out.neckPitch = lerp(out.neckPitch, fromBehind ? 34 : -20, whipSnap);
+      out.neckYaw = lerp(out.neckYaw, sign * 38, whipSnap);
+      out.spinePitch = lerp(out.spinePitch, fromBehind ? 28 : -18, bodyFollow);
+      out.spineYaw = lerp(out.spineYaw, sign * 32, bodyFollow);
+      out.spineRoll = lerp(out.spineRoll, sign * 24, bodyFollow);
+      out.pelvisYaw = lerp(out.pelvisYaw, sign * 18, bodyFollow);
+      out.pelvisRoll = lerp(out.pelvisRoll, sign * 12, bodyFollow);
+      out.leftShoulderPitch = lerp(out.leftShoulderPitch, sign > 0 ? 18 : 42, bodyFollow);
+      out.leftShoulderRoll = lerp(out.leftShoulderRoll, sign > 0 ? 58 : 34, whipSnap);
+      out.leftElbow = lerp(out.leftElbow, sign > 0 ? 38 : 96, bodyFollow);
+      out.rightShoulderPitch = lerp(out.rightShoulderPitch, sign < 0 ? 18 : 42, bodyFollow);
+      out.rightShoulderRoll = lerp(out.rightShoulderRoll, sign < 0 ? 58 : 34, whipSnap);
+      out.rightElbow = lerp(out.rightElbow, sign < 0 ? 38 : 96, bodyFollow);
+      out.leftHipPitch = lerp(out.leftHipPitch, sign > 0 ? 34 : 20, bodyFollow);
+      out.rightHipPitch = lerp(out.rightHipPitch, sign > 0 ? -18 : -30, bodyFollow);
+      out.leftKnee = lerp(out.leftKnee, 56, bodyFollow);
+      out.rightKnee = lerp(out.rightKnee, 44, bodyFollow);
+      out.rightAnkle = lerp(out.rightAnkle, -16, bodyFollow);
+      if (guardRecover > 0.01) {
+        out.leftShoulderPitch = lerp(out.leftShoulderPitch, 68, guardRecover * 0.45);
+        out.rightShoulderPitch = lerp(out.rightShoulderPitch, 62, guardRecover * 0.45);
+        out.leftElbow = lerp(out.leftElbow, 108, guardRecover * 0.45);
+        out.rightElbow = lerp(out.rightElbow, 108, guardRecover * 0.45);
+      }
       return { knockdownBlend: 0, bounceLift: 0 };
     }
-    out.neckPitch = lerp(out.neckPitch, fromBehind ? 34 : -40, recoil);
-    out.neckYaw = lerp(out.neckYaw, sidePush !== 0 ? sidePush * 22 : 16, recoil);
-    out.spinePitch = lerp(out.spinePitch, fromBehind ? 30 : -32, recoil);
-    out.spineYaw = lerp(out.spineYaw, sidePush !== 0 ? sidePush * 16 : -14, recoil);
-    out.pelvisPitch = lerp(out.pelvisPitch, fromBehind ? 12 : -14, recoil);
-    out.leftShoulderPitch = lerp(out.leftShoulderPitch, 32, recoil);
-    out.leftShoulderRoll = lerp(out.leftShoulderRoll, 46, recoil);
-    out.leftElbow = lerp(out.leftElbow, 44, recoil);
-    out.rightShoulderPitch = lerp(out.rightShoulderPitch, 28, recoil);
-    out.rightShoulderRoll = lerp(out.rightShoulderRoll, 46, recoil);
-    out.rightElbow = lerp(out.rightElbow, 44, recoil);
-    out.leftHipPitch = lerp(out.leftHipPitch, 26, recoil);
-    out.rightHipPitch = lerp(out.rightHipPitch, -22, recoil);
-    out.leftKnee = lerp(out.leftKnee, 50, recoil);
-    out.rightKnee = lerp(out.rightKnee, 40, recoil);
-    out.rightAnkle = lerp(out.rightAnkle, -14, recoil);
+    const headSnapDir = sidePush !== 0 ? sidePush : 1;
+    out.neckPitch = lerp(out.neckPitch, fromBehind ? 36 : -44, whipSnap * 0.9 + bodyFollow * 0.25);
+    out.neckYaw = lerp(out.neckYaw, headSnapDir * 20, whipSnap);
+    out.spinePitch = lerp(out.spinePitch, fromBehind ? 32 : -34, bodyFollow);
+    out.spineYaw = lerp(out.spineYaw, headSnapDir * 14, bodyFollow);
+    out.spineRoll = lerp(out.spineRoll, headSnapDir * 9, bodyFollow);
+    out.pelvisPitch = lerp(out.pelvisPitch, fromBehind ? 14 : -16, bodyFollow);
+    out.leftShoulderPitch = lerp(out.leftShoulderPitch, 36, bodyFollow);
+    out.leftShoulderRoll = lerp(out.leftShoulderRoll, 48, whipSnap);
+    out.leftElbow = lerp(out.leftElbow, 56, bodyFollow);
+    out.rightShoulderPitch = lerp(out.rightShoulderPitch, 32, bodyFollow);
+    out.rightShoulderRoll = lerp(out.rightShoulderRoll, 48, whipSnap);
+    out.rightElbow = lerp(out.rightElbow, 56, bodyFollow);
+    out.leftHipPitch = lerp(out.leftHipPitch, 28, bodyFollow);
+    out.rightHipPitch = lerp(out.rightHipPitch, -24, bodyFollow);
+    out.leftKnee = lerp(out.leftKnee, 54, bodyFollow);
+    out.rightKnee = lerp(out.rightKnee, 42, bodyFollow);
+    out.rightAnkle = lerp(out.rightAnkle, -16, bodyFollow);
+    if (guardRecover > 0.01) {
+      out.leftShoulderPitch = lerp(out.leftShoulderPitch, 68, guardRecover * 0.45);
+      out.rightShoulderPitch = lerp(out.rightShoulderPitch, 62, guardRecover * 0.45);
+      out.leftElbow = lerp(out.leftElbow, 110, guardRecover * 0.45);
+      out.rightElbow = lerp(out.rightElbow, 110, guardRecover * 0.45);
+    }
     return { knockdownBlend: 0, bounceLift: 0 };
   }
   if (reaction === "launched") {
-    const impactPhase = clamp01(t / 0.12);
+    const impactPhase = clamp01(t / 0.14);
     const balanceSway = Math.sin(time * 8.2);
     const counterTwist = Math.cos(time * 6.4);
     const legCycle = Math.sin(time * 9);
-    const fallCurve = smoothstep(0, 0.34, t);
+    const fallCurve = smoothstep(0, 0.36, t);
     const braceArc = smoothstep(0.32, 0.85, t);
-    const hitSide = Math.abs(hitLocalX) > 0.12 ? hitLocalX > 0 ? -1 : 1 : 1;
+    const styleSide = impactStyle === "hook_left" ? 1 : impactStyle === "hook_right" ? -1 : Math.abs(hitLocalX) > 0.12 ? hitLocalX > 0 ? -1 : 1 : 1;
     const fromRear = hitLocalZ < -0.25;
+    const isUpLaunch = impactStyle === "uppercut";
+    const isGutLaunch = impactStyle === "gut_kick";
     for (let i = 0; i < ANGLE_KEYS.length; i++) {
       const k = ANGLE_KEYS[i];
       out[k] = lerp(out[k], KNOCKDOWN_SUPINE_POSE[k], fallCurve * 0.62);
     }
-    const targetAirPitch = fromRear ? lerp(18, -98, fallCurve) : lerp(-30 - impactPhase * 28, -108, fallCurve);
+    const startPitch = fromRear ? 22 : isGutLaunch ? 26 : isUpLaunch ? -48 : -32;
+    const targetAirPitch = fromRear ? lerp(startPitch, -96, fallCurve) : lerp(startPitch - impactPhase * 22, -108, fallCurve);
     out.pelvisPitch = targetAirPitch + counterTwist * 7;
-    out.pelvisRoll = hitSide * lerp(24, 16, fallCurve) + balanceSway * 12;
-    out.pelvisYaw = hitSide * lerp(20, 26, fallCurve) + counterTwist * 10;
-    out.spinePitch = lerp(fromRear ? 28 : -32, -10, fallCurve) + balanceSway * 7;
-    out.spineYaw = hitSide * 22 + counterTwist * 16;
-    out.spineRoll = hitSide * 15 + balanceSway * 9;
-    out.neckPitch = lerp(-24, 18, braceArc);
-    out.neckYaw = -hitSide * 16 + counterTwist * 9;
-    out.leftShoulderRoll = 62 + balanceSway * 16;
-    out.rightShoulderRoll = 60 - balanceSway * 16;
+    out.pelvisRoll = styleSide * lerp(28, 18, fallCurve) + balanceSway * 12;
+    out.pelvisYaw = styleSide * lerp(24, 30, fallCurve) + counterTwist * 10;
+    out.spinePitch = lerp(fromRear || isGutLaunch ? 34 : isUpLaunch ? -40 : -30, -10, fallCurve) + balanceSway * 7;
+    out.spineYaw = styleSide * 26 + counterTwist * 16;
+    out.spineRoll = styleSide * 18 + balanceSway * 9;
+    out.neckPitch = lerp(isUpLaunch ? -46 : isGutLaunch ? 28 : -26, 18, braceArc);
+    out.neckYaw = -styleSide * 18 + counterTwist * 9;
+    out.leftShoulderRoll = 66 + balanceSway * 16;
+    out.rightShoulderRoll = 64 - balanceSway * 16;
     out.leftShoulderPitch = lerp(58, 72, fallCurve) + balanceSway * 22;
     out.rightShoulderPitch = lerp(42, 28, fallCurve) - balanceSway * 22;
     out.leftElbow = 40 + braceArc * 36 + Math.abs(balanceSway) * 14;
     out.rightElbow = 44 + braceArc * 38 + Math.abs(counterTwist) * 14;
-    out.leftHipPitch = lerp(34, 62, fallCurve) + legCycle * 14;
-    out.rightHipPitch = lerp(22, 38, fallCurve) - legCycle * 14;
+    out.leftHipPitch = lerp(isGutLaunch ? 52 : 34, 62, fallCurve) + legCycle * 14;
+    out.rightHipPitch = lerp(isGutLaunch ? 38 : 22, 38, fallCurve) - legCycle * 14;
     out.leftKnee = 64 + legCycle * 18;
     out.rightKnee = 46 - legCycle * 16;
     return { knockdownBlend: lerp(0.22, 0.72, fallCurve), bounceLift: 0 };
@@ -5135,11 +5192,11 @@ function createMartialPunchMove(base, element, side, tech) {
       duration: getPunchDurationByStyle(tech, element),
       meta: {
         activeLimb: "bothHands",
-        hitStart: 0.24,
-        hitEnd: 0.48,
+        hitStart: 0.25,
+        hitEnd: 0.43,
         impactStyle: isUp2 ? "uppercut" : "gut_kick",
-        reachMul: 1.18,
-        stepInSpeed: 5.2
+        reachMul: isUp2 ? 0.96 : 1.02,
+        stepInSpeed: 4.9
       }
     };
   }
@@ -5149,10 +5206,21 @@ function createMartialPunchMove(base, element, side, tech) {
   const aR = `${atk}ShoulderRoll`;
   const aY = `${atk}ShoulderYaw`;
   const aE = `${atk}Elbow`;
+  const aWP = `${atk}WristPitch`;
+  const aWR = `${atk}WristRoll`;
+  const aWY = `${atk}WristYaw`;
   const gP = `${grd}ShoulderPitch`;
   const gR = `${grd}ShoulderRoll`;
   const gY = `${grd}ShoulderYaw`;
   const gE = `${grd}Elbow`;
+  const fHP = `${atk}HipPitch`;
+  const fHY = `${atk}HipYaw`;
+  const fK = `${atk}Knee`;
+  const fA = `${atk}Ankle`;
+  const rHP = `${grd}HipPitch`;
+  const rHY = `${grd}HipYaw`;
+  const rK = `${grd}Knee`;
+  const rA = `${grd}Ankle`;
   const dirSign = isLeft ? -1 : 1;
   const spin = tech === "backfist_spin" ? isLeft ? -360 : 360 : 0;
   const isWeave = tech === "weave_hook";
@@ -5161,158 +5229,212 @@ function createMartialPunchMove(base, element, side, tech) {
   const isBack = tech === "backfist_spin";
   const isElbow = tech === "elbow_slash";
   const isPalm = tech === "palm_whip";
-  const loadPelvisYaw = isBack ? -dirSign * 42 : -dirSign * 26;
-  const loadSpineYaw = isBack ? -dirSign * 26 : -dirSign * 14;
-  const whipPelvisYaw = isBack ? dirSign * 46 : isWeave || tech === "cross" ? dirSign * 38 : dirSign * 22;
-  const whipSpineYaw = isBack ? dirSign * 48 : isWeave ? dirSign * 44 : dirSign * 30;
-  const slipRoll = isWeave ? dirSign * 18 : tech === "jab" ? -8 : isSuper ? -12 : dirSign * 9;
-  const latWeave = isWeave ? dirSign * 2.1 : isPalm ? -dirSign * 1.4 : isBack ? dirSign * 1.2 : 0;
-  const snapShoulderP = isUp ? 122 : isWeave || isElbow ? 78 : isBack ? 92 : isSuper ? 104 : 96;
-  const snapShoulderR = isWeave ? 56 : isElbow ? 64 : isBack ? 52 : isPalm ? 18 : 8;
-  const snapShoulderY = isWeave ? 36 : isElbow ? 46 : isBack ? 34 : isPalm ? 22 : 18;
-  const snapElbow = isWeave ? 78 : isElbow ? 114 : isUp ? 72 : isBack ? 18 : 6;
-  const boost = isSuper ? 4.9 : isBack ? 3.9 : isWeave ? 3.3 : tech === "cross" ? 3.2 : 2.6;
-  const hop = isSuper ? 0.26 : isUp ? 0.08 : isBack ? 0.1 : 0;
+  const isCross = tech === "cross";
+  const loadPelvisYaw = isBack ? -dirSign * 44 : isWeave ? -dirSign * 34 : isCross ? -dirSign * 30 : -dirSign * 22;
+  const loadSpineYaw = isBack ? -dirSign * 28 : isWeave ? -dirSign * 22 : isCross ? -dirSign * 18 : -dirSign * 12;
+  const whipPelvisYaw = isBack ? dirSign * 48 : isWeave || isCross ? dirSign * 40 : isUp ? dirSign * 30 : dirSign * 24;
+  const whipSpineYaw = isBack ? dirSign * 50 : isWeave ? dirSign * 46 : isCross ? dirSign * 36 : dirSign * 28;
+  const slipRoll = isWeave ? dirSign * 20 : tech === "jab" ? -9 : isSuper ? -14 : isCross ? dirSign * 12 : dirSign * 10;
+  const latWeave = isWeave ? dirSign * 2.2 : isPalm ? -dirSign * 1.4 : isBack ? dirSign * 1.3 : 0;
+  const snapShoulderP = isUp ? 124 : isWeave || isElbow ? 80 : isBack ? 92 : isSuper ? 106 : 96;
+  const snapShoulderR = isWeave ? 58 : isElbow ? 66 : isBack ? 54 : isPalm ? 16 : 8;
+  const snapShoulderY = isWeave ? 38 : isElbow ? 48 : isBack ? 36 : isPalm ? 22 : 18;
+  const snapElbow = isWeave ? 80 : isElbow ? 116 : isUp ? 74 : isBack ? 16 : 4;
+  const snapWristPitch = isPalm ? 26 : isUp ? -12 : isElbow ? 10 : 4;
+  const snapWristRoll = isWeave ? dirSign * 18 : isBack ? -dirSign * 20 : 0;
+  const snapWristYaw = isCross || tech === "jab" ? 16 : isWeave ? 10 : isBack ? -22 : 0;
+  const boost = isSuper ? 4.8 : isBack ? 3.8 : isWeave ? 3.2 : isCross ? 3.1 : 2.5;
+  const hop = isSuper ? 0.25 : isUp ? 0.08 : isBack ? 0.1 : 0;
   const track = [
     { t: 0, verticalLift: 0, forwardSpeedBoost: 0, lateralSpeedBoost: 0, spinYawDeg: 0, angles: base },
     {
-      // 0.11: Kinetic Coil — slip head off-line, drop knees, load hip rotation BEFORE arm moves!
+      // 0.11: Weight-Drop Coil — slip head off-line, load hip/knee spring, tuck chin BEFORE hand moves!
       t: 0.11,
       verticalLift: isSuper ? 0.09 : 0,
-      forwardSpeedBoost: isSuper ? 2.4 : 1.1,
+      forwardSpeedBoost: isSuper ? 2.2 : 1,
       lateralSpeedBoost: latWeave,
-      spinYawDeg: spin * 0.16,
+      spinYawDeg: spin * 0.15,
       angles: makePose({
         ...base,
-        neckPitch: isWeave ? 11 : 7,
-        neckYaw: -whipPelvisYaw * 0.4,
-        spinePitch: isWeave ? 24 : isUp ? 20 : 12,
+        neckPitch: isWeave ? 12 : 8,
+        neckYaw: -(loadPelvisYaw + loadSpineYaw) * 0.82,
+        spinePitch: isWeave ? 26 : isUp ? 22 : 13,
         spineYaw: loadSpineYaw,
-        spineRoll: -slipRoll * 0.85,
-        pelvisPitch: isWeave ? 14 : 9,
-        pelvisRoll: -slipRoll * 0.45,
+        spineRoll: -slipRoll * 0.82,
+        pelvisPitch: isWeave ? 15 : 10,
+        pelvisRoll: -slipRoll * 0.42,
         pelvisYaw: loadPelvisYaw,
-        [aP]: isUp ? -36 : isWeave ? -16 : isBack ? 24 : -18,
-        [aR]: isWeave ? 38 : isBack ? 42 : 18,
-        [aY]: -20,
-        [aE]: isBack ? 86 : 114,
-        // Dynamic guard slips across brow/chin rather than frozen arm
-        [gP]: isSuper ? 68 : 78,
+        [aP]: isUp ? -38 : isWeave ? -18 : isBack ? 24 : -16,
+        [aR]: isWeave ? 40 : isBack ? 42 : 18,
+        [aY]: -22,
+        [aE]: isBack ? 86 : 116,
+        [aWP]: isPalm ? 18 : 0,
+        [gP]: isSuper ? 70 : 80,
         [gR]: 15,
-        [gY]: -26,
+        [gY]: -28,
         [gE]: 122,
         fingerCurl: curl,
         ...fingerDeltaReset,
-        leftHipPitch: isSuper ? 28 : isWeave ? 52 : 34,
-        leftKnee: isWeave ? 74 : 52,
-        leftAnkle: 14,
-        rightHipPitch: isSuper ? 66 : isWeave ? 18 : -8,
-        // superman feints rear knee high!
-        rightKnee: isSuper ? 104 : isWeave ? 62 : 42,
-        rightAnkle: isSuper ? -18 : 6
+        [fHP]: isSuper ? 30 : isWeave ? 48 : 34,
+        [fHY]: 18,
+        [fK]: isWeave ? 72 : 52,
+        [fA]: 14,
+        [rHP]: isSuper ? 68 : isWeave ? 18 : -8,
+        [rHY]: 16,
+        [rK]: isSuper ? 104 : isWeave ? 58 : 42,
+        [rA]: isSuper ? -18 : 6
       })
     },
     {
-      // 0.22: Hip & Shoulder Whip — hips drive hard while limb begins snapping through arc!
+      // 0.22: Hip Whip & Rear Foot Pivot — rear heel rises and pivots outward driving torso ahead of fist!
       t: 0.22,
-      verticalLift: hop * 0.92,
+      verticalLift: hop * 0.9,
       forwardSpeedBoost: boost * 0.95,
-      lateralSpeedBoost: latWeave * 0.4,
-      spinYawDeg: spin * 0.68,
+      lateralSpeedBoost: latWeave * 0.35,
+      spinYawDeg: spin * 0.62,
       angles: makePose({
         ...base,
-        neckPitch: isUp ? 0 : 7,
-        neckYaw: -(whipPelvisYaw + whipSpineYaw) * 0.62,
-        spinePitch: isUp ? 4 : isWeave ? 16 : 15,
-        spineYaw: whipSpineYaw * 0.86,
-        spineRoll: slipRoll,
-        pelvisPitch: isUp ? 2 : 9,
-        pelvisRoll: slipRoll * 0.35,
-        pelvisYaw: whipPelvisYaw * 0.88,
-        [aP]: snapShoulderP - (isWeave ? 10 : 12),
-        [aR]: snapShoulderR * 0.72,
-        [aY]: isWeave ? -8 : snapShoulderY * 0.55,
+        neckPitch: isUp ? 1 : 8,
+        neckYaw: -(whipPelvisYaw * 0.82 + whipSpineYaw * 0.68) * 0.72,
+        spinePitch: isUp ? 5 : isWeave ? 17 : 15,
+        spineYaw: whipSpineYaw * 0.76,
+        spineRoll: slipRoll * 0.92,
+        pelvisPitch: isUp ? 2 : 10,
+        pelvisRoll: slipRoll * 0.34,
+        pelvisYaw: whipPelvisYaw * 0.86,
+        [aP]: snapShoulderP - (isWeave ? 12 : 14),
+        [aR]: snapShoulderR * 0.74,
+        [aY]: isWeave ? -6 : snapShoulderY * 0.55,
         [aE]: snapElbow + 24,
-        // Off-hand pulls smoothly toward ribs for rotational whip
-        [gP]: isBack || isSuper ? 24 : 74,
+        [aWP]: snapWristPitch * 0.6,
+        [aWR]: snapWristRoll * 0.6,
+        [aWY]: snapWristYaw * 0.6,
+        [gP]: isBack || isSuper ? 22 : 76,
         [gR]: isBack || isSuper ? 30 : 16,
-        [gY]: -22,
-        [gE]: isBack || isSuper ? 96 : 118,
+        [gY]: -24,
+        [gE]: isBack || isSuper ? 96 : 120,
         fingerCurl: curl,
         ...fingerDeltaReset,
-        leftHipPitch: isSuper ? -14 : isLeft ? 48 : 34,
-        leftKnee: isSuper ? 32 : 46,
-        leftAnkle: isSuper ? -22 : 12,
-        rightHipPitch: isSuper ? -28 : isLeft ? -26 : 30,
-        rightKnee: isSuper ? 22 : isLeft ? 18 : 36,
-        rightAnkle: isSuper ? -26 : -20
+        [fHP]: isSuper ? -12 : 48,
+        [fHY]: isCross || isWeave ? 28 : 16,
+        [fK]: isSuper ? 32 : 48,
+        [fA]: isSuper ? -22 : 12,
+        [rHP]: isSuper ? -28 : -26,
+        [rHY]: isCross || isWeave ? 42 : 24,
+        [rK]: isSuper ? 20 : 18,
+        [rA]: isSuper ? -26 : -22
       })
     },
     {
-      // 0.32: Peak Snap Impact — maximum rotational whip, rear foot driving off toes, chin tucked!
-      t: 0.32,
+      // 0.31: Peak Snap Impact — full kinetic whip, knuckles/palm pronated, chin tucked behind shoulder!
+      t: 0.31,
       verticalLift: hop,
       forwardSpeedBoost: boost,
-      lateralSpeedBoost: -latWeave * 0.25,
-      spinYawDeg: spin * 0.95,
+      lateralSpeedBoost: -latWeave * 0.22,
+      spinYawDeg: spin * 0.92,
       angles: makePose({
         ...base,
-        neckPitch: isUp ? -5 : 6,
-        neckYaw: -(whipPelvisYaw + whipSpineYaw) * 0.78,
-        spinePitch: isUp ? -7 : isSuper ? 26 : 17,
+        neckPitch: isUp ? -4 : 7,
+        neckYaw: -(whipPelvisYaw + whipSpineYaw) * 0.82,
+        spinePitch: isUp ? -8 : isSuper ? 26 : 18,
         spineYaw: whipSpineYaw,
         spineRoll: slipRoll * 1.15,
-        pelvisPitch: isUp ? -3 : isSuper ? 16 : 10,
-        pelvisRoll: slipRoll * 0.4,
+        pelvisPitch: isUp ? -3 : isSuper ? 16 : 11,
+        pelvisRoll: slipRoll * 0.42,
         pelvisYaw: whipPelvisYaw,
         [aP]: snapShoulderP,
         [aR]: snapShoulderR,
         [aY]: snapShoulderY,
         [aE]: snapElbow,
-        [gP]: isBack || isSuper ? -12 : 66,
+        [aWP]: snapWristPitch,
+        [aWR]: snapWristRoll,
+        [aWY]: snapWristYaw,
+        [gP]: isBack || isSuper ? -14 : 66,
         [gR]: isBack || isSuper ? 34 : 18,
-        [gY]: -22,
-        [gE]: isBack || isSuper ? 88 : 116,
+        [gY]: -24,
+        [gE]: isBack || isSuper ? 88 : 118,
         fingerCurl: curl,
         ...fingerDeltaReset,
-        leftHipPitch: isSuper ? 24 : isLeft ? 50 : 32,
-        leftKnee: isSuper ? 38 : 48,
-        leftAnkle: 14,
-        rightHipPitch: isSuper ? -36 : isLeft ? -30 : 26,
-        rightKnee: isSuper ? 14 : 18,
-        rightAnkle: -26
+        [fHP]: isSuper ? 26 : 52,
+        [fHY]: isCross || isWeave ? 30 : 18,
+        [fK]: isSuper ? 38 : 48,
+        [fA]: 14,
+        [rHP]: isSuper ? -36 : -30,
+        [rHY]: isCross || isWeave ? 48 : 28,
+        [rK]: isSuper ? 14 : 16,
+        [rA]: -28
       })
     },
     {
-      // 0.52: Immediate Elastic Whip Recoil — fist/elbow snaps cleanly back along curved path as stance settles!
-      t: 0.52,
-      verticalLift: hop * 0.18,
-      forwardSpeedBoost: 0.35,
+      // 0.40: Heavy Follow-Through — slight committed shoulder drive through target line (no wall bounce!)
+      t: 0.4,
+      verticalLift: hop * 0.65,
+      forwardSpeedBoost: boost * 0.28,
+      lateralSpeedBoost: 0,
+      spinYawDeg: spin,
+      angles: makePose({
+        ...base,
+        neckPitch: isUp ? -2 : 6,
+        neckYaw: -(whipPelvisYaw + whipSpineYaw) * 0.66,
+        spinePitch: isUp ? -4 : 15,
+        spineYaw: whipSpineYaw * (isWeave || isBack ? 1.08 : 0.88),
+        spineRoll: slipRoll * 0.9,
+        pelvisPitch: isUp ? -1 : 9,
+        pelvisYaw: whipPelvisYaw * 0.92,
+        [aP]: snapShoulderP - (isWeave || isBack ? 2 : 8),
+        [aR]: snapShoulderR + (isWeave || isBack ? 8 : 2),
+        [aY]: snapShoulderY + (isWeave || isBack ? 12 : -4),
+        [aE]: isWeave ? 86 : isBack ? 28 : snapElbow + 24,
+        [aWP]: snapWristPitch * 0.5,
+        [aWY]: snapWristYaw * 0.5,
+        [gP]: 70,
+        [gR]: 18,
+        [gY]: -24,
+        [gE]: 116,
+        fingerCurl: curl,
+        ...fingerDeltaReset,
+        [fHP]: 44,
+        [fHY]: 22,
+        [fK]: 46,
+        [fA]: 10,
+        [rHP]: -22,
+        [rHY]: 30,
+        [rK]: 22,
+        [rA]: -18
+      })
+    },
+    {
+      // 0.58: Tight Elastic Recoil — fist whips straight back along high guard line as stance recovers
+      t: 0.58,
+      verticalLift: hop * 0.12,
+      forwardSpeedBoost: 0.15,
       lateralSpeedBoost: 0,
       spinYawDeg: spin,
       angles: makePose({
         ...base,
         neckPitch: 4,
-        neckYaw: -whipSpineYaw * 0.35,
+        neckYaw: -whipSpineYaw * 0.3,
         spinePitch: 10,
-        spineYaw: whipSpineYaw * 0.35,
-        spineRoll: slipRoll * 0.25,
+        spineYaw: whipSpineYaw * 0.28,
+        spineRoll: slipRoll * 0.22,
         pelvisPitch: 6,
-        pelvisYaw: whipPelvisYaw * 0.28,
-        [aP]: 68,
-        [aR]: 20,
-        [aY]: -20,
-        [aE]: 116,
-        [gP]: 58,
+        pelvisYaw: whipPelvisYaw * 0.24,
+        [aP]: 72,
+        [aR]: 18,
+        [aY]: -22,
+        [aE]: 120,
+        [gP]: 62,
         [gR]: 16,
         [gY]: -20,
-        [gE]: 104,
+        [gE]: 110,
         fingerCurl: curl,
         ...fingerDeltaReset,
-        leftHipPitch: 28,
-        leftKnee: 36,
-        rightHipPitch: -12,
-        rightKnee: 28
+        [fHP]: 28,
+        [fHY]: 16,
+        [fK]: 36,
+        [rHP]: -12,
+        [rHY]: 18,
+        [rK]: 28
       })
     },
     { t: 1, verticalLift: 0, forwardSpeedBoost: 0, lateralSpeedBoost: 0, spinYawDeg: spin, angles: base }
@@ -5323,11 +5445,11 @@ function createMartialPunchMove(base, element, side, tech) {
     duration: getPunchDurationByStyle(tech, element),
     meta: {
       activeLimb: isLeft ? "leftHand" : "rightHand",
-      hitStart: isBack || isSuper ? 0.24 : 0.19,
-      hitEnd: isBack || isSuper ? 0.48 : 0.43,
+      hitStart: isBack || isSuper ? 0.26 : isWeave || isElbow || isUp ? 0.24 : 0.23,
+      hitEnd: isBack || isSuper ? 0.44 : 0.41,
       impactStyle,
-      reachMul: isSuper || isBack ? 1.22 : isWeave || tech === "cross" ? 1.12 : 1.05,
-      stepInSpeed: isSuper ? 5.8 : isBack ? 5.4 : 4.5
+      reachMul: isSuper ? 1.1 : isBack || isCross ? 1.04 : isPalm ? 1.02 : isWeave ? 0.96 : isUp ? 0.94 : isElbow ? 0.86 : 1,
+      stepInSpeed: isSuper ? 5.6 : isBack ? 5.1 : isCross || isWeave ? 4.4 : 4
     }
   };
 }
@@ -5343,6 +5465,7 @@ function createMartialKickMove(base, element, side, tech) {
   const sHP = isLeft ? "rightHipPitch" : "leftHipPitch";
   const sHY = isLeft ? "rightHipYaw" : "leftHipYaw";
   const sK = isLeft ? "rightKnee" : "leftKnee";
+  const sA = isLeft ? "rightAnkle" : "leftAnkle";
   const kAP = isLeft ? "leftShoulderPitch" : "rightShoulderPitch";
   const kAR = isLeft ? "leftShoulderRoll" : "rightShoulderRoll";
   const kAY = isLeft ? "leftShoulderYaw" : "rightShoulderYaw";
@@ -5361,83 +5484,86 @@ function createMartialKickMove(base, element, side, tech) {
   const isCrescent = tech === "crescent";
   const spin = isTornado ? isLeft ? -360 : 360 : isWheel ? isLeft ? 360 : -360 : 0;
   const hopLift = isTornado ? 0.56 : isKnee ? 0.34 : isAxe ? 0.24 : isWheel ? 0.14 : 0;
-  const boost = isTornado ? 3.8 : isKnee ? 4.2 : isWheel ? 3.4 : isSide ? 3 : 2.5;
+  const boost = isTornado ? 3.8 : isKnee ? 4.1 : isWheel ? 3.4 : isSide ? 2.9 : 2.4;
   const latBoost = isQuestion ? isLeft ? 1.8 : -1.8 : isSide ? isLeft ? -1.2 : 1.2 : 0;
-  const counterRoll = isSide ? isLeft ? -34 : 34 : isRound || isQuestion || isTornado ? isLeft ? -29 : 29 : isWheel ? isLeft ? -26 : 26 : isLeft ? -15 : 15;
-  const pivotPelvisYaw = isRound || isSide || isQuestion || isTornado || isWheel ? isLeft ? -54 : 54 : isCrescent ? isLeft ? -38 : 38 : isLeft ? -12 : 12;
-  const counterSpineYaw = isRound || isSide || isQuestion || isTornado || isWheel ? isLeft ? 30 : -30 : isLeft ? 10 : -10;
-  const hipRollPeak = isSide ? 66 : isRound || isQuestion || isTornado ? 60 : isWheel ? 50 : isCrescent ? 34 : 6;
-  const hipPitchPeak = isAxe ? 28 : tech === "teep" ? 96 : isSide ? 52 : isKnee ? 106 : isQuestion ? 90 : isWheel ? 86 : 76;
-  const anklePeak = isRound || isCrescent || isTornado || isQuestion ? -28 : isSide || isWheel ? 28 : 20;
-  const chamberHipPitch = isAxe ? 118 : isQuestion ? 74 : isKnee ? 86 : 98;
+  const counterRoll = isSide ? isLeft ? -36 : 36 : isRound || isQuestion || isTornado ? isLeft ? -31 : 31 : isWheel ? isLeft ? -28 : 28 : isLeft ? -15 : 15;
+  const pivotPelvisYaw = isRound || isSide || isQuestion || isTornado || isWheel ? isLeft ? -56 : 56 : isCrescent ? isLeft ? -40 : 40 : isLeft ? -14 : 14;
+  const counterSpineYaw = isRound || isSide || isQuestion || isTornado || isWheel ? isLeft ? 32 : -32 : isLeft ? 12 : -12;
+  const supportPivotYaw = isRound || isSide || isQuestion || isWheel ? 46 : isCrescent ? 32 : 18;
+  const hipRollPeak = isSide ? 68 : isRound || isQuestion || isTornado ? 62 : isWheel ? 52 : isCrescent ? 36 : 6;
+  const hipPitchPeak = isAxe ? 26 : tech === "teep" ? 98 : isSide ? 54 : isKnee ? 108 : isQuestion ? 90 : isWheel ? 88 : 78;
+  const anklePeak = isRound || isCrescent || isTornado || isQuestion ? -30 : isSide || isWheel ? 28 : 22;
+  const chamberHipPitch = isAxe ? 120 : isQuestion ? 74 : isKnee ? 88 : 100;
   const chamberHipRoll = isQuestion ? 12 : hipRollPeak * 0.72;
-  const chamberKnee = isAxe ? 22 : isWheel ? 46 : 124;
+  const chamberKnee = isAxe ? 20 : isWheel ? 44 : 126;
   const track = [
     { t: 0, verticalLift: 0, forwardSpeedBoost: 0, lateralSpeedBoost: 0, spinYawDeg: 0, angles: base },
     {
-      // 0.12: Pivot support foot open + snap knee straight up into chamber BEFORE kicking out!
+      // 0.12: Pivot support foot open + weight shift + snap knee straight up into chamber!
       t: 0.12,
       verticalLift: hopLift * 0.42,
-      forwardSpeedBoost: 1.4,
+      forwardSpeedBoost: 1.3,
       lateralSpeedBoost: latBoost,
-      spinYawDeg: spin * 0.18,
+      spinYawDeg: spin * 0.16,
       angles: makePose({
         ...base,
         neckPitch: 2,
-        neckYaw: -(pivotPelvisYaw + counterSpineYaw) * 0.45,
+        neckYaw: -(pivotPelvisYaw * 0.55 + counterSpineYaw * 0.5) * 0.78,
         spinePitch: isKnee ? 14 : 2,
         spineYaw: counterSpineYaw * 0.5,
-        spineRoll: counterRoll * 0.4,
+        spineRoll: counterRoll * 0.38,
         pelvisYaw: pivotPelvisYaw * 0.55,
         [sHP]: isTornado ? 54 : 18,
-        [sHY]: 18,
+        [sHY]: supportPivotYaw * 0.55,
         [sK]: isTornado ? 92 : 30,
-        [kHP]: isQuestion ? 62 : 76,
-        [kHR]: chamberHipRoll * 0.45,
-        [kK]: 116,
+        [sA]: -8,
+        [kHP]: isQuestion ? 64 : 78,
+        [kHR]: chamberHipRoll * 0.46,
+        [kK]: 118,
         [kA]: -14,
-        [gAP]: isKnee ? 98 : 76,
+        [gAP]: isKnee ? 98 : 78,
         [gAR]: 16,
         [gAY]: -24,
-        [gAE]: isKnee ? 36 : 118,
+        [gAE]: isKnee ? 36 : 120,
         [kAP]: isKnee ? 98 : 42,
         [kAR]: 24,
         [kAY]: -18,
-        [kAE]: isKnee ? 36 : 90,
+        [kAE]: isKnee ? 36 : 92,
         fingerCurl: curl,
         ...fingerDeltaReset
       })
     },
     {
-      // 0.22: High Chamber Peak / Airborne Spin Crest — coiled spring ready to snap!
+      // 0.22: High Chamber Peak / Question Feint / Airborne Spin Crest
       t: 0.22,
-      verticalLift: hopLift * 0.94,
-      forwardSpeedBoost: boost * 0.78,
-      lateralSpeedBoost: latBoost * 0.5,
-      spinYawDeg: spin * 0.62,
+      verticalLift: hopLift * 0.92,
+      forwardSpeedBoost: boost * 0.76,
+      lateralSpeedBoost: latBoost * 0.45,
+      spinYawDeg: spin * 0.58,
       angles: makePose({
         ...base,
         neckPitch: -4,
-        neckYaw: -(pivotPelvisYaw + counterSpineYaw) * 0.85,
+        neckYaw: -(pivotPelvisYaw * 0.9 + counterSpineYaw * 0.85) * 0.92,
         spinePitch: isAxe ? -15 : isKnee ? 18 : -11,
-        spineYaw: counterSpineYaw * 0.85,
-        spineRoll: counterRoll * 0.88,
+        spineYaw: counterSpineYaw * 0.82,
+        spineRoll: counterRoll * 0.86,
         pelvisPitch: isKnee ? 10 : -8,
-        pelvisYaw: pivotPelvisYaw * 0.92,
+        pelvisYaw: pivotPelvisYaw * 0.9,
         [sHP]: isTornado ? 28 : 14,
-        [sHY]: 26,
-        [sK]: isTornado ? 66 : 24,
+        [sHY]: supportPivotYaw * 0.85,
+        [sK]: isTornado ? 64 : 24,
+        [sA]: -14,
         [kHP]: chamberHipPitch,
         [kHR]: chamberHipRoll,
         [kHY]: isCrescent ? -22 : 10,
         [kK]: chamberKnee,
         [kA]: 12,
-        [gAP]: isKnee ? 84 : 76,
+        [gAP]: isKnee ? 84 : 78,
         [gAR]: 18,
         [gAY]: -26,
-        [gAE]: isKnee ? 76 : 118,
-        [kAP]: isKnee ? 84 : 18,
-        [kAR]: 30,
+        [gAE]: isKnee ? 76 : 120,
+        [kAP]: isKnee ? 84 : 14,
+        [kAR]: 32,
         [kAY]: -12,
         [kAE]: isKnee ? 76 : 82,
         fingerCurl: curl,
@@ -5445,71 +5571,110 @@ function createMartialKickMove(base, element, side, tech) {
       })
     },
     {
-      // 0.34: Whip Snap Impact — knee locks open cleanly while counter-arm whips downward for torque!
-      t: 0.34,
+      // 0.33: Full Whip Snap Impact — planted foot pivoted wide on ball, knee locks cleanly, counter-arm slashes down!
+      t: 0.33,
       verticalLift: hopLift,
       forwardSpeedBoost: boost,
-      lateralSpeedBoost: -latBoost * 0.3,
-      spinYawDeg: spin * 0.94,
+      lateralSpeedBoost: -latBoost * 0.25,
+      spinYawDeg: spin * 0.92,
       angles: makePose({
         ...base,
         neckPitch: isAxe ? 10 : isKnee ? 6 : -10,
-        neckYaw: -(pivotPelvisYaw + counterSpineYaw) * 0.92,
-        spinePitch: isAxe ? 22 : isKnee ? -8 : tech === "teep" ? -18 : -16,
+        neckYaw: -(pivotPelvisYaw + counterSpineYaw) * 0.95,
+        spinePitch: isAxe ? 24 : isKnee ? -8 : tech === "teep" ? -19 : -17,
         spineYaw: counterSpineYaw,
         spineRoll: counterRoll,
-        pelvisPitch: isAxe ? 8 : isKnee ? -14 : tech === "teep" ? -15 : -11,
+        pelvisPitch: isAxe ? 9 : isKnee ? -15 : tech === "teep" ? -16 : -12,
         pelvisYaw: pivotPelvisYaw,
         [sHP]: isTornado ? 14 : 12,
-        [sHY]: 28,
-        [sK]: isTornado ? 44 : 18,
+        [sHY]: supportPivotYaw,
+        [sK]: isTornado ? 44 : 16,
+        [sA]: -22,
         [kHP]: hipPitchPeak,
         [kHR]: hipRollPeak,
-        [kHY]: isCrescent || isWheel ? 24 : isSide ? 14 : 4,
-        [kK]: isKnee ? 118 : 4,
+        [kHY]: isCrescent || isWheel ? 26 : isSide ? 16 : 6,
+        [kK]: isKnee ? 120 : 2,
         [kA]: anklePeak,
-        [gAP]: isKnee ? -18 : 74,
-        [gAR]: isKnee ? 28 : 18,
+        [gAP]: isKnee ? -20 : 76,
+        [gAR]: isKnee ? 30 : 18,
         [gAY]: -22,
-        [gAE]: isKnee ? 104 : 114,
-        [kAP]: isKnee ? -18 : -16,
-        [kAR]: 36,
+        [gAE]: isKnee ? 106 : 116,
+        [kAP]: isKnee ? -20 : -22,
+        [kAR]: 40,
         [kAY]: -10,
-        [kAE]: isKnee ? 104 : 64,
+        [kAE]: isKnee ? 106 : 62,
         fingerCurl: curl,
         ...fingerDeltaReset
       })
     },
     {
-      // 0.56: Flowing Snap Re-Chamber — fold shin back fast & rotate smoothly into athletic landing stance!
-      t: 0.56,
-      verticalLift: hopLift * 0.22,
-      forwardSpeedBoost: 0.3,
+      // 0.42: Heavy Follow-Through Arc — shin/hip carries slightly across target line before chambering back!
+      t: 0.42,
+      verticalLift: hopLift * 0.72,
+      forwardSpeedBoost: boost * 0.24,
+      lateralSpeedBoost: 0,
+      spinYawDeg: spin,
+      angles: makePose({
+        ...base,
+        neckPitch: isAxe ? 12 : -6,
+        neckYaw: -(pivotPelvisYaw * 0.9 + counterSpineYaw * 0.85) * 0.84,
+        spinePitch: isAxe ? 26 : -11,
+        spineYaw: counterSpineYaw * (isRound || isWheel || isCrescent ? 1.12 : 0.82),
+        spineRoll: counterRoll * 0.88,
+        pelvisPitch: isAxe ? 10 : -8,
+        pelvisYaw: pivotPelvisYaw * (isRound || isWheel || isCrescent ? 1.08 : 0.86),
+        [sHP]: 14,
+        [sHY]: supportPivotYaw * 0.92,
+        [sK]: 22,
+        [sA]: -14,
+        [kHP]: hipPitchPeak - 8,
+        [kHR]: hipRollPeak * 0.88,
+        [kHY]: isRound || isCrescent || isWheel ? 30 : 10,
+        [kK]: isKnee ? 112 : 24,
+        [kA]: anklePeak * 0.6,
+        [gAP]: 72,
+        [gAR]: 18,
+        [gAY]: -22,
+        [gAE]: 114,
+        [kAP]: -10,
+        [kAR]: 34,
+        [kAY]: -12,
+        [kAE]: 74,
+        fingerCurl: curl,
+        ...fingerDeltaReset
+      })
+    },
+    {
+      // 0.60: Flowing Snap Re-Chamber — fold shin back fast while rotating smoothly to land balanced!
+      t: 0.6,
+      verticalLift: hopLift * 0.16,
+      forwardSpeedBoost: 0.16,
       lateralSpeedBoost: 0,
       spinYawDeg: spin,
       angles: makePose({
         ...base,
         neckPitch: 2,
-        neckYaw: -(pivotPelvisYaw + counterSpineYaw) * 0.32,
+        neckYaw: -(pivotPelvisYaw + counterSpineYaw) * 0.28,
         spinePitch: 6,
-        spineYaw: counterSpineYaw * 0.32,
-        spineRoll: counterRoll * 0.28,
-        pelvisYaw: pivotPelvisYaw * 0.28,
+        spineYaw: counterSpineYaw * 0.28,
+        spineRoll: counterRoll * 0.24,
+        pelvisYaw: pivotPelvisYaw * 0.26,
         [sHP]: 18,
         [sHY]: 12,
         [sK]: 32,
-        [kHP]: 58,
-        [kHR]: hipRollPeak * 0.34,
-        [kK]: 104,
+        [sA]: 0,
+        [kHP]: 56,
+        [kHR]: hipRollPeak * 0.3,
+        [kK]: 108,
         [kA]: 4,
-        [gAP]: 62,
+        [gAP]: 66,
         [gAR]: 16,
         [gAY]: -20,
-        [gAE]: 106,
-        [kAP]: 46,
+        [gAE]: 110,
+        [kAP]: 50,
         [kAR]: 20,
         [kAY]: -18,
-        [kAE]: 98,
+        [kAE]: 102,
         fingerCurl: curl,
         ...fingerDeltaReset
       })
@@ -5522,13 +5687,16 @@ function createMartialKickMove(base, element, side, tech) {
     duration: getKickDurationByStyle(tech, element),
     meta: {
       activeLimb: isLeft ? "leftBoot" : "rightBoot",
-      hitStart: isTornado || isWheel || isQuestion ? 0.24 : 0.2,
-      hitEnd: isTornado || isWheel || isQuestion ? 0.5 : 0.45,
+      hitStart: isTornado || isWheel || isQuestion ? 0.27 : isAxe ? 0.27 : 0.25,
+      hitEnd: isTornado || isWheel || isQuestion ? 0.46 : 0.43,
       impactStyle,
-      reachMul: isTornado || isWheel || isQuestion ? 1.24 : isSide || isRound ? 1.18 : 1.12,
-      stepInSpeed: isTornado || isKnee ? 5.6 : 4.6
+      reachMul: isTornado || isWheel ? 1.1 : isQuestion ? 1.08 : isSide || isRound ? 1.06 : isTeepOrCrescent(tech) ? 1.04 : isAxe ? 1.02 : 0.88,
+      stepInSpeed: isTornado || isKnee ? 5.2 : isRound || isSide ? 4.4 : 4.1
     }
   };
+}
+function isTeepOrCrescent(tech) {
+  return tech === "teep" || tech === "crescent";
 }
 function buildPunchRoutines(base, element) {
   const specs = element === "fire" ? [
