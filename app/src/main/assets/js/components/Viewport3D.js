@@ -1501,6 +1501,7 @@ const Viewport3D = ({
       }
       soundEngine.stopAll();
       trapSys.clear();
+      try { combatVfx.clearAll(); } catch (e) {}
     };
     const positionRoundSpawns = () => {
       const cfg = propsRef.current.battleConfig;

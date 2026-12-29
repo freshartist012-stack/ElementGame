@@ -504,6 +504,22 @@ class CombatVfxSystem {
       );
     }
   }
+  clearAll() {
+    for (const key of Object.keys(this)) {
+      const list = this[key];
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i++) {
+        const it = list[i];
+        if (!it || typeof it !== "object" || typeof it.active !== "boolean") continue;
+        it.active = false;
+        if (typeof it.age === "number") it.age = 0;
+        for (const k of Object.keys(it)) {
+          const o = it[k];
+          if (o && typeof o === "object" && typeof o.visible === "boolean") o.visible = false;
+        }
+      }
+    }
+  }
   update(dt) {
     for (let i = 0; i < this.steamPuffs.length; i++) {
       const p = this.steamPuffs[i];
